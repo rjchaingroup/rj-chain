@@ -3,7 +3,7 @@
 //! Lesen:     getChainInfo, getBalance, getNonce, getBlock, getLatestBlock, getBlocks,
 //!            getRecord, getRecords, getTransaction, getMempool, verifyChain,
 //!            getAddressTxs, getTopAccounts, getFaucetInfo
-//!            getBlocksFull (für Sync zwischen Nodes)
+//!            getBlocksFull (für Sync zwischen Nodes), submitBlocks (Push von Peers, z. B. hinter NAT)
 //! Beträge sind Strings in der kleinsten Einheit (1 RJC = 10^8), damit JavaScript sie exakt lesen kann.
 //! Testnetz:  faucet (nur wenn der Node mit --faucet-wallet gestartet wurde)
 //! Schreiben: sendRawTransaction (fertig signierte Transaktion), submitRecord (fertig signierter Record)
@@ -89,6 +89,17 @@ fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
 pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcResponse {
     let id = req.id.clone();
     let p = &req.params;
+    if req.method == "submitBlocks" {
+        // eigene Sperr-Logik (Fork-Prüfung läuft ohne Sperre)
+        let blocks: Option<Vec<Block>> = param(p, "blocks", 0).and_then(|v| serde_json::from_value(v.clone()).ok());
+        return match blocks {
+            Some(b) => match crate::network::receive_blocks(node, b) {
+                Ok(v) => RpcResponse::success(id, v),
+                Err(e) => RpcResponse::error(id, REJECTED, e),
+            },
+            None => RpcResponse::error(id, INVALID_PARAMS, "Expected params.blocks (array of full blocks)"),
+        };
+    }
     let mut n = match node.lock() {
         Ok(g) => g,
         Err(poisoned) => poisoned.into_inner(),

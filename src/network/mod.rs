@@ -19,6 +19,10 @@ const PAGE: u64 = 50;
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024; // ein voller Block passt sicher hinein
 /// Höchstzahl Blöcke, die für eine Fork-Prüfung geladen werden
 pub const MAX_FORK_DOWNLOAD: usize = 2000;
+/// Höchstens so viele Blöcke pro submitBlocks-Aufruf
+pub const PUSH_MAX_BLOCKS: usize = 20;
+/// Zielgröße eines submitBlocks-Aufrufs (der Empfänger erlaubt bis RPC_BODY_LIMIT)
+pub const PUSH_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct Peers {
     pub urls: Vec<String>,
@@ -75,7 +79,11 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
         return Err("anderes Netz (Genesis-Hash weicht ab)".into());
     }
     let peer_h = info["height"].as_u64().ok_or("Höhe fehlt")?;
-    if peer_h <= my_h {
+    if peer_h < my_h {
+        // Peer ist zurück (z. B. kann er uns hinter NAT nicht erreichen) → unsere Blöcke hinschicken
+        return push_to(node, peers, peer, peer_h).await;
+    }
+    if peer_h == my_h {
         return Ok(None);
     }
 
@@ -136,6 +144,116 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     Ok(Some(format!("⑂ Fork aufgelöst: {} Block/Blöcke ersetzt, neue Höhe {} (von {})", dropped, n.chain.height(), peer)))
 }
 
+/// Schickt einem Peer, der hinter uns liegt, die fehlenden Blöcke (ab dem gemeinsamen Vorgänger).
+async fn push_to(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, peer_h: u64) -> Result<Option<String>, String> {
+    // gemeinsamen Vorgänger suchen (normalerweise sofort: Peer-Kopf liegt auf unserer Kette)
+    let my_h = lock(node).chain.height();
+    let floor = peer_h.saturating_sub(MAX_REORG);
+    let mut anc = peer_h;
+    loop {
+        let theirs = peers.call(peer, "getBlock", json!({ "height": anc })).await?;
+        let mine = lock(node).chain.blocks.get(anc as usize).map(|b| b.hash.to_hex());
+        if mine.is_some() && theirs["hash"].as_str().map(|s| s.to_string()) == mine {
+            break;
+        }
+        if anc == 0 || anc <= floor {
+            return Err("Peer liegt auf einem zu tiefen Fork".into());
+        }
+        anc -= 1;
+    }
+    let mut from = anc + 1;
+    let mut sent = 0usize;
+    // pro Durchgang höchstens 5 Pakete, der Rest folgt in der nächsten Sekunde
+    for _ in 0..5 {
+        if from > my_h {
+            break;
+        }
+        let batch: Vec<Block> = {
+            let n = lock(node);
+            let mut out = Vec::new();
+            let mut size = 0usize;
+            for b in n.chain.blocks.iter().skip(from as usize).take(PUSH_MAX_BLOCKS) {
+                size += serde_json::to_string(b).map(|s| s.len()).unwrap_or(0);
+                if !out.is_empty() && size > PUSH_MAX_BYTES {
+                    break;
+                }
+                out.push(b.clone());
+            }
+            out
+        };
+        if batch.is_empty() {
+            break;
+        }
+        let n_batch = batch.len() as u64;
+        // ein Fork beim Peer muss als Ganzes ankommen: dann alles ab dem Vorgänger in einem Paket
+        peers.call(peer, "submitBlocks", json!({ "blocks": batch })).await?;
+        from += n_batch;
+        sent += n_batch as usize;
+    }
+    Ok(if sent > 0 { Some(format!("⇡ {} Block/Blöcke an {} geschickt", sent, peer)) } else { None })
+}
+
+/// Blöcke annehmen, die uns ein Peer schickt (submitBlocks). Prüft alles selbst:
+/// - passt der erste Block auf unseren Kopf → normal anhängen
+/// - zweigt er früher ab → nur übernehmen, wenn die neue Kette gültig UND länger ist
+pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result<Value, String> {
+    if blocks.is_empty() || blocks.len() > PUSH_MAX_BLOCKS {
+        return Err(format!("1 bis {} Blöcke erwartet", PUSH_MAX_BLOCKS));
+    }
+    blocks.sort_by_key(|b| b.height);
+    if blocks.windows(2).any(|w| w[1].height != w[0].height + 1 || w[1].previous_hash != w[0].hash) {
+        return Err("Blöcke sind nicht lückenlos".into());
+    }
+    let first_h = blocks[0].height;
+    if first_h == 0 {
+        return Err("Genesis kann nicht ersetzt werden".into());
+    }
+    let anc = first_h - 1;
+    let (genesis, base, my_h) = {
+        let n = lock(node);
+        let my_h = n.chain.height();
+        if anc > my_h {
+            return Err(format!("Lücke: dieser Node hat Höhe {}", my_h));
+        }
+        if n.chain.blocks[anc as usize].hash != blocks[0].previous_hash {
+            return Err(format!("unbekannter Vorgänger bei Höhe {}", anc));
+        }
+        let last_h = blocks.last().map(|b| b.height).unwrap_or(0);
+        if last_h <= my_h {
+            // nichts Neues (schon bekannt oder kürzerer Fork)
+            return Ok(json!({ "accepted": 0, "height": my_h }));
+        }
+        if anc == my_h {
+            // Normalfall: hängt direkt an unseren Kopf an
+            let mut n = n;
+            let mut added = 0;
+            for b in blocks {
+                n.apply_remote_block(b).map_err(|e| format!("Block abgelehnt: {}", e))?;
+                added += 1;
+            }
+            let h = n.chain.height();
+            println!("⇣ {} Block/Blöcke per Push übernommen (Höhe {})", added, h);
+            return Ok(json!({ "accepted": added, "height": h }));
+        }
+        if my_h - anc > MAX_REORG {
+            return Err("Fork zu tief – wird nicht übernommen".into());
+        }
+        (n.chain.genesis.clone(), n.chain.blocks[1..=anc as usize].to_vec(), my_h)
+    };
+    // Fork: komplette Kandidaten-Kette prüfen (ohne Sperre)
+    let mut all = base;
+    all.extend(blocks);
+    let candidate = Blockchain::replay(genesis, all).map_err(|e| format!("Fork-Kette ungültig: {}", e))?;
+    let mut n = lock(node);
+    if candidate.height() <= n.chain.height() {
+        return Ok(json!({ "accepted": 0, "height": n.chain.height() }));
+    }
+    let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
+    let h = n.chain.height();
+    println!("⑂ Fork per Push aufgelöst: {} Block/Blöcke ersetzt, neue Höhe {} (vorher {})", dropped, h, my_h);
+    Ok(json!({ "accepted": h - anc, "height": h }))
+}
+
 /// Hintergrund-Aufgaben: Sync (jede Sekunde) und Gossip (alle 300 ms)
 pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
     if peers.urls.is_empty() {
@@ -186,4 +304,78 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blockchain::{GenesisConfig, PubKey, Record};
+    use crate::crypto::KeyPair;
+
+    fn genesis(auth: &KeyPair) -> GenesisConfig {
+        GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0,
+            chain_id: "push".into(), timestamp: 1,
+            authorities: vec![PubKey(auth.public_key.clone())],
+            record_writers: vec![], allocations: vec![], message: String::new(),
+        }
+    }
+
+    /// erzeugt `count` Blöcke (je 1 Record, 1 Slot = 1 s Abstand)
+    fn produce(node: &mut Node, auth: &KeyPair, tag: &str, count: usize) -> Vec<Block> {
+        let mut out = Vec::new();
+        for i in 0..count {
+            if !out.is_empty() || node.chain.height() > 0 {
+                std::thread::sleep(Duration::from_millis(1050));
+            }
+            let mut r = Record::new("test", &format!("{{\"n\":\"{}-{}\"}}", tag, i));
+            r.sign(auth).unwrap();
+            node.submit_record(r).unwrap();
+            out.push(node.produce_block().unwrap().expect("Block"));
+        }
+        out
+    }
+
+    fn arc(n: Node) -> Arc<Mutex<Node>> {
+        Arc::new(Mutex::new(n))
+    }
+
+    #[test]
+    fn push_append_gap_duplicate_and_fork() {
+        let auth = KeyPair::generate();
+        let g = genesis(&auth);
+        let mut a = Node::in_memory(Blockchain::from_genesis(g.clone()).unwrap(), auth.clone());
+        let blocks = produce(&mut a, &auth, "a", 3);
+
+        // Beobachter (fremder Schlüssel) nimmt gepushte Blöcke an
+        let b = arc(Node::in_memory(Blockchain::from_genesis(g.clone()).unwrap(), KeyPair::generate()));
+        let v = receive_blocks(&b, blocks.clone()).unwrap();
+        assert_eq!(v["accepted"], 3);
+        assert_eq!(lock(&b).chain.height(), 3);
+        // nochmal → nichts Neues
+        assert_eq!(receive_blocks(&b, blocks.clone()).unwrap()["accepted"], 0);
+
+        // Lücke wird abgelehnt
+        let c = arc(Node::in_memory(Blockchain::from_genesis(g.clone()).unwrap(), KeyPair::generate()));
+        assert!(receive_blocks(&c, vec![blocks[1].clone()]).is_err());
+        // nicht lückenlose Liste wird abgelehnt
+        assert!(receive_blocks(&c, vec![blocks[0].clone(), blocks[2].clone()]).is_err());
+        // manipulierter Block wird abgelehnt
+        let mut bad = blocks[0].clone();
+        bad.records.clear();
+        assert!(receive_blocks(&c, vec![bad]).is_err());
+        assert_eq!(lock(&c).chain.height(), 0);
+
+        // Fork: d hat einen eigenen Block 1, bekommt dann die längere Kette 1..3 → übernimmt sie
+        let mut d0 = Node::in_memory(Blockchain::from_genesis(g.clone()).unwrap(), auth.clone());
+        let other = produce(&mut d0, &auth, "d", 1);
+        let d = arc(Node::in_memory(Blockchain::from_genesis(g).unwrap(), KeyPair::generate()));
+        receive_blocks(&d, other.clone()).unwrap();
+        assert_eq!(lock(&d).chain.blocks[1].hash, other[0].hash);
+        // kürzerer/gleich langer Fork ändert nichts
+        assert_eq!(receive_blocks(&d, vec![blocks[0].clone()]).unwrap()["accepted"], 0);
+        let v = receive_blocks(&d, blocks.clone()).unwrap();
+        assert_eq!(v["height"], 3);
+        assert_eq!(lock(&d).chain.latest_block().hash, blocks[2].hash);
+    }
 }

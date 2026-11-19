@@ -13,6 +13,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// Größte RPC-Anfrage (submitBlocks schickt bis zu ~2 MB, ein einzelner Block kann größer sein)
+pub const RPC_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
 /// Block-Explorer (eine Datei, wird beim Bauen eingebettet)
 const EXPLORER_HTML: &str = include_str!("../../web/explorer.html");
 /// ML-DSA-44 für die Browser-Wallet (@noble/post-quantum, MIT), lokal mitgeliefert
@@ -128,7 +131,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/", get(explorer).post(rpc_handler))
         .route("/rpc", axum::routing::post(rpc_handler))
         .route("/pq.js", get(pq_js))
-        .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
         .with_state(AppState { node, limiter: limiter.clone() });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("🌐 RPC + Explorer: http://{}", addr);
