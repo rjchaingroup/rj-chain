@@ -1,103 +1,194 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>RJ Chain Explorer</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2306b6d4'/%3E%3Ctext x='16' y='22' font-size='15' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23fff'%3ERJ%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2303050a'/%3E%3Cpath d='M16 4 27 10v12L16 28 5 22V10z' fill='none' stroke='%2300f0ff' stroke-width='2'/%3E%3Ctext x='16' y='20.5' font-size='10' font-family='monospace' font-weight='700' text-anchor='middle' fill='%23e6f1ff'%3ERJ%3C/text%3E%3C/svg%3E">
 <style>
+/* RJ Chain Explorer – AETHER design (v0.4). Self-contained: the node's CSP allows no external files. */
 :root{
-  --bg:#0a0e17;--bg2:#111827;--bg3:#1a2332;--line:rgba(255,255,255,.09);
-  --text:#e5e7eb;--dim:#9aa4b2;--muted:#6b7280;--cyan:#22d3ee;--purple:#a78bfa;
-  --green:#34d399;--red:#f87171;--orange:#fbbf24;--link:#67e8f9;
-}
-@media (prefers-color-scheme: light){
-  :root{--bg:#f5f7fb;--bg2:#ffffff;--bg3:#eef2f7;--line:rgba(15,23,42,.12);--text:#0f172a;--dim:#475569;--muted:#64748b;--cyan:#0891b2;--purple:#7c3aed;--green:#059669;--red:#dc2626;--orange:#b45309;--link:#0e7490}
+  --bg:#03050a;--panel:rgba(8,14,26,.66);--panel2:rgba(255,255,255,.035);--line:rgba(255,255,255,.08);--edge:rgba(0,240,255,.18);
+  --cyan:#00f0ff;--emerald:#00ffa3;--violet:#a855f7;--amber:#ffb703;--crimson:#ff2a5f;
+  --text:#e6f1ff;--dim:#9fb0c4;--muted:#7a8fa6;--link:#67e8f9;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:"Space Grotesk","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
-body{background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+body{background:var(--bg);color:var(--text);font:16px/1.55 var(--sans);min-height:100vh;
+  background-image:radial-gradient(1200px 700px at 50% -10%,#0a1428 0%,rgba(3,5,10,0) 70%),radial-gradient(900px 500px at 100% 40%,rgba(168,85,247,.07),transparent 70%);background-attachment:fixed}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:repeating-linear-gradient(0deg,rgba(0,240,255,.014) 0 1px,transparent 1px 4px),radial-gradient(circle at center,transparent 55%,rgba(2,4,10,.6) 100%)}
 a{color:var(--link);text-decoration:none}
-a:hover{text-decoration:underline}
-.header{background:linear-gradient(135deg,#0d1321,#1a1f35);border-bottom:1px solid var(--line);padding:14px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-@media (prefers-color-scheme: light){.header{background:linear-gradient(135deg,#e0f2fe,#ede9fe)}}
-.brand{display:flex;align-items:center;gap:10px;color:var(--text)}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
+::selection{background:rgba(0,240,255,.28)}
+.glass{position:relative;background:var(--panel);border:1px solid var(--edge);border-radius:16px;
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);box-shadow:0 12px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:20;padding:14px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;
+  background:rgba(3,5,10,.72);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:1px solid var(--edge)}
+.brand{display:flex;align-items:center;gap:12px;color:var(--text)}
 .brand:hover{text-decoration:none}
-.logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--cyan),var(--purple));display:grid;place-items:center;font-weight:800;color:#fff;font-size:14px}
-.brand h1{font-size:1.15em}
-.brand .sub{color:var(--dim);font-size:.75em}
-.badge{display:inline-block;font-size:.7em;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(251,191,36,.15);color:var(--orange);border:1px solid rgba(251,191,36,.35);vertical-align:middle;margin-left:6px}
-.nav{display:flex;gap:8px;flex-wrap:wrap}
-.nav a{color:var(--dim);font-size:.82em;padding:6px 12px;border:1px solid var(--line);border-radius:8px}
-.nav a:hover{color:var(--text);text-decoration:none;background:rgba(127,127,127,.08)}
-.wrap{max-width:1120px;margin:0 auto;padding:18px 16px 40px}
-.card{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
-.card h2{font-size:1em;margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.search{display:flex;gap:8px}
-.search input,.inp{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:16px;font-family:ui-monospace,Menlo,Consolas,monospace}
-.btn{background:linear-gradient(135deg,var(--cyan),var(--purple));color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;font-size:.92em;white-space:nowrap}
+.logo{width:40px;height:40px;display:grid;place-items:center;flex:none}
+.brand-t{font-size:13px;letter-spacing:.24em;color:var(--cyan);font-weight:700;white-space:nowrap}
+.brand-s{color:var(--muted);font-size:12px;letter-spacing:.04em}
+.pill{display:inline-flex;align-items:center;gap:6px;font:600 11px var(--mono);color:var(--emerald);background:rgba(0,255,163,.1);
+  border:1px solid rgba(0,255,163,.28);padding:3px 9px;border-radius:999px;margin-left:8px;letter-spacing:.06em;vertical-align:middle}
+.pill.off{color:var(--crimson);background:rgba(255,42,95,.1);border-color:rgba(255,42,95,.35)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor;animation:pulse 1.6s infinite}
+.pill.off .dot{animation:none}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(1.4)}}
+.nav{display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.nav a{color:var(--dim);font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:9px 14px;border-radius:10px;border:1px solid transparent;transition:all .2s}
+.nav a:hover{color:var(--text);background:rgba(255,255,255,.05);text-decoration:none}
+.nav a.on{color:#03050a;background:var(--cyan);box-shadow:0 0 20px rgba(0,240,255,.4)}
+
+.wrap{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:20px 18px 48px}
+.card{padding:20px;margin-bottom:16px}
+.card h2{font-size:13px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--cyan);margin-bottom:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card h2 .ic{font-size:15px;letter-spacing:0}
+.search{display:flex;gap:10px}
+.inp,.search input{flex:1;min-width:0;background:rgba(0,0,0,.35);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:13px 14px;font:16px var(--mono);transition:border-color .2s,box-shadow .2s}
+.inp:focus,.search input:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px rgba(0,240,255,.15)}
+.inp::placeholder,.search input::placeholder{color:#5d6f86}
+select.inp{font-family:var(--sans)}
+.btn{background:linear-gradient(135deg,var(--cyan),#00c4d6);color:#021016;border:0;border-radius:12px;padding:12px 20px;font:700 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;white-space:nowrap;box-shadow:0 4px 18px rgba(0,240,255,.25);transition:transform .15s,box-shadow .2s}
+.btn:hover{box-shadow:0 4px 26px rgba(0,240,255,.45)}
+.btn:active{transform:scale(.97)}
 .btn:disabled{opacity:.55;cursor:wait}
-.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
-.stat{background:var(--bg3);border-radius:12px;padding:12px}
-.stat .n{font-size:1.25em;font-weight:800}
-.stat .t{color:var(--dim);font-size:.74em}
-.grid2{display:grid;grid-template-columns:3fr 2fr;gap:14px}
+.btn.go{background:linear-gradient(135deg,var(--emerald),#00c4a7);color:#02120c;box-shadow:0 4px 18px rgba(0,255,163,.28)}
+.btn.ghost{background:rgba(255,255,255,.05);color:var(--text);border:1px solid var(--line);box-shadow:none}
+.btn.ghost:hover{border-color:var(--cyan);color:var(--cyan)}
+.btn.danger{background:rgba(255,42,95,.14);color:#ff6b8f;border:1px solid rgba(255,42,95,.45);box-shadow:none}
+.btn.sm{padding:7px 12px;font-size:11px}
+
+/* hero (home) */
+.hero{height:470px;overflow:hidden;margin-bottom:16px;padding:0}
+.hero canvas{position:absolute;inset:0;width:100%;height:100%;display:block;border-radius:16px}
+.hud{position:absolute;z-index:2;padding:16px 18px;background:rgba(6,12,24,.7);border:1px solid var(--edge);border-radius:14px;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.hud-core{left:18px;top:18px;min-width:280px;overflow:hidden}
+.hud-core::before{content:"";position:absolute;left:0;top:0;width:4px;height:100%;background:linear-gradient(180deg,var(--cyan),var(--violet))}
+.k{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.big{font:700 40px/1.1 var(--mono);letter-spacing:-.02em;margin:4px 0 6px;background:linear-gradient(90deg,#fff,#a5f3fc);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.meta{font:13px var(--mono);color:var(--dim)}
+.meta b{color:var(--text);font-weight:600}
+.hud-blk{right:18px;top:18px;width:300px}
+.hud-blk .h{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.mini{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.mini>div{background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.mini .v{font:600 14px var(--mono);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hud-val{left:18px;bottom:18px;display:flex;gap:8px;padding:8px;flex-wrap:wrap}
+.vd{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line);min-width:170px;color:var(--text)}
+.vd:hover{text-decoration:none;border-color:var(--edge);background:rgba(255,255,255,.06)}
+.vd.now{border-color:var(--cyan);background:rgba(0,240,255,.08);box-shadow:0 0 16px rgba(0,240,255,.15)}
+.vbar{width:4px;height:30px;border-radius:4px;flex:none}
+.vd .n{font:700 13px var(--sans);letter-spacing:.06em}
+.vd .a{font:12px var(--mono);color:var(--muted);white-space:nowrap}
+.hint{position:absolute;right:18px;bottom:22px;z-index:2;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(230,241,255,.4);pointer-events:none}
+
+/* stat dock */
+.dock{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;padding:10px;margin-bottom:16px}
+.st{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);min-width:0}
+.st .vbar{height:34px}
+.st .n{font:700 19px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st .t{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.st>div:last-child{min-width:0}
+
+.grid2{display:grid;grid-template-columns:3fr 2fr;gap:16px}
+.grid2>*{min-width:0}.grid2>.card{margin-bottom:16px}
 .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
-table{width:100%;border-collapse:collapse;font-size:.86em}
-th{color:var(--muted);font-weight:600;text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
-td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.12em;text-transform:uppercase;text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}
+tbody tr{transition:background .15s}
+tbody tr:hover{background:rgba(0,240,255,.04)}
 tr:last-child td{border-bottom:0}
-.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.mono,.addr,.hash{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;word-break:break-all}
-.dim{color:var(--dim)}.small{font-size:.8em}
-.chip{display:inline-block;font-size:.74em;padding:2px 8px;border-radius:999px;background:var(--bg3);border:1px solid var(--line);color:var(--dim);white-space:nowrap}
-.chip.green{color:var(--green);border-color:rgba(52,211,153,.4)}
-.chip.orange{color:var(--orange);border-color:rgba(251,191,36,.4)}
-.chip.cyan{color:var(--cyan);border-color:rgba(34,211,238,.4)}
-.in{color:var(--green)}.out{color:var(--red)}
-.kv{display:grid;grid-template-columns:170px 1fr;gap:6px 14px;font-size:.9em}
-.kv dt{color:var(--dim)}
-.kv dd{word-break:break-all}
-.notice{background:rgba(34,211,238,.07);border:1px solid rgba(34,211,238,.25);border-radius:10px;padding:10px 12px;font-size:.86em;color:var(--dim);margin-top:10px}
-.err{color:var(--red);font-size:.88em;margin-top:8px;min-height:1.2em}
-.err:empty{display:none}
+.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono,.addr,.hash{font-family:var(--mono);font-size:.92em;word-break:break-all}
 td .hash,td .addr{white-space:nowrap;word-break:normal}
-.ok{color:var(--green)}
-pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow-x:auto;font-size:.82em;line-height:1.55;font-family:ui-monospace,Menlo,Consolas,monospace}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.live{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:p 2s infinite}
-.live.off{background:var(--red);animation:none}
-@keyframes p{70%{box-shadow:0 0 0 8px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
-.back{font-size:.85em;display:inline-block;margin-bottom:10px}
-@media (max-width:900px){.stats{grid-template-columns:repeat(3,1fr)}.grid2{grid-template-columns:1fr}}
-@media (max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}.kv{grid-template-columns:1fr}.kv dt{margin-top:6px}.header{padding:12px 16px}.search{flex-direction:column}.hide-s{display:none}}
+.dim{color:var(--dim)}.small{font-size:.86em}
+.chip{display:inline-block;font:600 11px var(--mono);letter-spacing:.04em;padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.04);border:1px solid var(--line);color:var(--dim);white-space:nowrap;text-transform:none}
+.chip.green{color:var(--emerald);border-color:rgba(0,255,163,.35);background:rgba(0,255,163,.08)}
+.chip.orange{color:var(--amber);border-color:rgba(255,183,3,.4);background:rgba(255,183,3,.08)}
+.chip.cyan{color:var(--cyan);border-color:rgba(0,240,255,.35);background:rgba(0,240,255,.07)}
+.chip.violet{color:#c79bff;border-color:rgba(168,85,247,.4);background:rgba(168,85,247,.08)}
+.in{color:var(--emerald)}.out{color:#ff6b8f}.ok{color:var(--emerald)}
+.kv{display:grid;grid-template-columns:200px 1fr;gap:10px 16px;font-size:15px}
+.kv dt{color:var(--muted);font-size:12px;letter-spacing:.1em;text-transform:uppercase;padding-top:2px}
+.kv dd{word-break:break-all}
+.notice{background:rgba(0,240,255,.05);border:1px solid rgba(0,240,255,.2);border-radius:12px;padding:12px 14px;font-size:.92em;color:var(--dim);margin-top:12px}
+.err{color:#ff6b8f;font-size:.92em;margin-top:8px;min-height:1.2em}
+.err:empty{display:none}
+.err.ok{color:var(--emerald)}
+pre{background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto;font:13px/1.6 var(--mono)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.back{font-size:13px;letter-spacing:.1em;text-transform:uppercase;display:inline-block;margin-bottom:12px;color:var(--dim)}
+.back:hover{color:var(--cyan)}
+.form{display:grid;gap:10px}
+.page-h{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:4px 0 14px}
+.page-h h1{font-size:28px;font-weight:700;letter-spacing:-.01em}
+.loading{padding:30px;text-align:center;color:var(--muted);font:13px var(--mono);letter-spacing:.14em;text-transform:uppercase}
+label.small{display:flex;gap:8px;align-items:center;color:var(--dim)}
+input[type=checkbox]{accent-color:var(--cyan);width:16px;height:16px}
+input[type=file]{color:var(--dim)}
+footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12px var(--mono);letter-spacing:.08em;padding:0 16px 30px}
+
+@media (max-width:1000px){
+  .dock{grid-template-columns:repeat(3,1fr)}.grid2{grid-template-columns:1fr}
+  .hero{height:auto;display:flex;flex-direction:column}
+  .hero canvas{position:relative;height:300px;order:2}
+  .hud{position:relative;inset:auto;margin:12px 12px 0;width:auto;min-width:0}
+  .hud-core{order:1}.hud-blk{order:3;margin-top:0}.hud-val{order:4;margin:12px}
+  .hint{display:none}
+}
+@media (max-width:600px){
+  body{font-size:15px}
+  .top{padding:12px 16px}.brand-s{display:none}
+  .brand-t{font-size:11px;letter-spacing:.16em}.pill{font-size:10px;padding:2px 7px}
+  .nav{width:100%;flex-wrap:nowrap;gap:2px;padding:4px}.nav a{flex:1;text-align:center;padding:8px 2px;font-size:10.5px;letter-spacing:.03em}
+  .st .n{font-size:16px}.st{padding:10px}
+  .wrap{padding:16px 12px 40px}
+  .dock{grid-template-columns:repeat(2,1fr)}
+  .kv{grid-template-columns:1fr}.kv dt{margin-top:6px}
+  .search{flex-direction:column}.hide-s{display:none}
+  .big{font-size:32px}.vd{min-width:0;flex:1 1 140px}
+  .hero canvas{height:240px}
+  .card{padding:16px}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<div class="header">
-  <a class="brand" href="#/">
-    <div class="logo">RJ</div>
-    <div><h1>RJ Chain <span class="badge" id="netBadge">TESTNETZ</span></h1><div class="sub">Eigene Blockchain · Münze RJC · quantensichere Signaturen (ML-DSA)</div></div>
+<header class="top">
+  <a class="brand" href="#/" aria-label="RJ Chain Explorer – home">
+    <svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f0ff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs><path d="M20 3 35 11.5v17L20 37 5 28.5v-17z" fill="rgba(0,240,255,.08)" stroke="url(#lg)" stroke-width="2"/><path d="M20 10 28 14.5v9L20 28l-8-4.5v-9z" fill="none" stroke="#00f0ff" stroke-opacity=".45"/><text x="20" y="24" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle" fill="#e6f1ff">RJ</text></svg>
+    <div><div class="brand-t">◈ RJ CHAIN // EXPLORER<span class="pill" id="netBadge"><span class="dot"></span>TESTNET</span></div>
+    <div class="brand-s">Own Layer 1 · coin RJC · post-quantum signatures (ML-DSA)</div></div>
   </a>
-  <div class="nav">
-    <a href="#/">⛓ Explorer</a>
-    <a href="#/faucet">🚰 Faucet</a>
-    <a href="#/tokens">🪙 Tokens</a>
-    <a href="#/wallet">👛 Wallet</a>
-    <a href="#/about">ℹ️ Über</a>
-  </div>
-</div>
+  <nav class="nav" id="nav">
+    <a href="#/" data-p="home">Explorer</a>
+    <a href="#/faucet" data-p="faucet">Faucet</a>
+    <a href="#/tokens" data-p="tokens">Tokens</a>
+    <a href="#/wallet" data-p="wallet">Wallet</a>
+    <a href="#/about" data-p="about">About</a>
+  </nav>
+</header>
 
-<div class="wrap">
-  <div class="card">
-    <form class="search" id="searchForm" autocomplete="off">
-      <input id="q" placeholder="Adresse (RJ…), Blockhöhe, Transaktions- oder Record-Hash" spellcheck="false" aria-label="Suche">
-      <button class="btn" type="submit">Suchen</button>
+<main class="wrap">
+  <div class="glass card" style="padding:14px">
+    <form class="search" id="searchForm" autocomplete="off" role="search">
+      <input id="q" placeholder="Search address (RJ…), block height, transaction or record hash" spellcheck="false" aria-label="Search">
+      <button class="btn" type="submit">Search</button>
     </form>
     <div class="err" id="searchErr"></div>
   </div>
   <div id="view"></div>
-</div>
+</main>
+<footer>RJ CHAIN · PROOF OF AUTHORITY · ML-DSA-44 · SHA-512</footer>
 
 <script src="/pq.js"></script>
 <script>
@@ -106,42 +197,48 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   var $ = function (id) { return document.getElementById(id); };
   var view = $('view');
   var timer = null;
+  var LOC = 'en-US';
+  var VCOL = ['#00f0ff', '#00ffa3', '#a855f7', '#ffb703', '#ff2a5f', '#67e8f9'];   // validator colours
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function fmt(n) { return Number(n || 0).toLocaleString('de-DE'); }
+  function fmt(n) { return Number(n || 0).toLocaleString(LOC); }
   var DEC = 8;
-  // Beträge kommen als String in der kleinsten Einheit (1 RJC = 10^8) – exakt mit BigInt rechnen
+  // Amounts arrive as strings in the smallest unit (1 RJC = 10^8) – exact BigInt maths
   function units(x) { try { return BigInt(String(x == null ? 0 : x)); } catch (e) { return 0n; } }
   function rjv(x) {
     var v = units(x), neg = v < 0n; if (neg) v = -v;
     var base = 10n ** BigInt(DEC), i = v / base, f = (v % base).toString().padStart(DEC, '0').replace(/0+$/, '');
-    return (neg ? '−' : '') + i.toLocaleString('de-DE') + (f ? ',' + f : '');
+    return (neg ? '−' : '') + i.toLocaleString(LOC) + (f ? '.' + f : '');
   }
   function rjc(x) { return rjv(x) + ' RJC'; }
-  // "12,5" oder "12.5" -> BigInt in kleinster Einheit; null bei ungültiger Eingabe
+  // "12.5", "1,000.5" or "12,5" -> plain "12.5"
+  function normNum(str) {
+    var s = String(str || '').trim().replace(/\s/g, '');
+    if (s.indexOf('.') < 0 && /^\d*,\d+$/.test(s)) return s.replace(',', '.');   // comma used as decimal mark
+    return s.replace(/,/g, '');                                                    // commas as thousands separators
+  }
   function parseRjc(str) {
-    var s = String(str || '').trim().replace(',', '.');
+    var s = normNum(str);
     if (!/^\d+(\.\d{1,8})?$/.test(s) && !/^\.\d{1,8}$/.test(s)) return null;
     var p = s.split('.');
     return BigInt(p[0] || '0') * 10n ** BigInt(DEC) + BigInt((p[1] || '').padEnd(DEC, '0'));
   }
-  // Token-Mengen: kleinste Einheit ↔ Anzeige mit `dec` Nachkommastellen
+  // Token amounts: smallest unit <-> display with `dec` decimals
   function tokv(x, dec) {
-    var v = units(x), d = Number(dec || 0); if (!d) return v.toLocaleString('de-DE');
+    var v = units(x), d = Number(dec || 0); if (!d) return v.toLocaleString(LOC);
     var sc = 10n ** BigInt(d), i = v / sc, f = (v % sc).toString().padStart(d, '0').replace(/0+$/, '');
-    return i.toLocaleString('de-DE') + (f ? ',' + f : '');
+    return i.toLocaleString(LOC) + (f ? '.' + f : '');
   }
   function parseTok(str, dec) {
-    var s = String(str || '').trim().replace(/\./g, '').replace(',', '.'), d = Number(dec || 0);
+    var s = normNum(str), d = Number(dec || 0);
     if (!/^\d+(\.\d+)?$/.test(s)) return null;
     var p = s.split('.'), f = p[1] || '';
     if (f.length > d) return null;
     return BigInt(p[0]) * (10n ** BigInt(d)) + BigInt((f + '0'.repeat(d)).slice(0, d) || '0');
   }
-  var TOKDEC = {};   // Symbol → Nachkommastellen (Zwischenspeicher)
+  var TOKDEC = {};   // symbol -> decimals (cache)
   function tokLink(sym) { return '<a href="#/token/' + esc(sym) + '"><b>' + esc(sym) + '</b></a>'; }
-  var ACT = { token_create: '🪙 Token angelegt', token_transfer: '🪙 Token gesendet', token_mint: '➕ nachgeprägt', token_burn: '🔥 verbrannt' };
-  // Betrag einer Transaktion als Text (RJC oder Token)
+  var ACT = { token_create: 'Token created', token_transfer: 'Token sent', token_mint: 'Minted', token_burn: 'Burned' };
   function txAmount(t) {
     var a = t.action;
     if (!a) return rjv(t.amount) + ' RJC';
@@ -149,11 +246,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var q = a.type === 'token_create' ? a.supply : a.amount;
     return tokv(q, d) + ' ' + esc(a.symbol);
   }
-  // Gegenseite / Vorzeichen in Listen: Anlegen, Nachprägen, Verbrennen klar beschriften
   function cpty(t, out) {
     var a = t.action;
     if (a && a.type !== 'token_transfer') return '<span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span>' + (a.type === 'token_mint' && t.from !== t.to ? ' → ' + aLink(rjA(t.to)) : '');
-    return out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from);
+    return out ? '<span class="out">↑ to</span> ' + aLink(t.to) : '<span class="in">↓ from</span> ' + aLink(t.from);
   }
   function sgn(t, out) {
     var a = t.action;
@@ -165,118 +261,257 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   function short(s) { s = String(s || ''); return s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-8) : s; }
   function ago(ts) {
     var d = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-    if (d < 60) return 'vor ' + d + ' s';
-    if (d < 3600) return 'vor ' + Math.floor(d / 60) + ' Min.';
-    if (d < 86400) return 'vor ' + Math.floor(d / 3600) + ' Std.';
-    return new Date(ts * 1000).toLocaleString('de-DE');
+    if (d < 60) return d + ' s ago';
+    if (d < 3600) return Math.floor(d / 60) + ' min ago';
+    if (d < 86400) return Math.floor(d / 3600) + ' h ago';
+    return new Date(ts * 1000).toLocaleString(LOC);
   }
   function rjA(a) { a = String(a || ''); return /^RJ/.test(a) ? a : 'RJ' + a; }
-  function when(ts) { return new Date(ts * 1000).toLocaleString('de-DE'); }
+  function when(ts) { return new Date(ts * 1000).toLocaleString(LOC); }
   function aLink(a) { return '<a class="addr" href="#/address/' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</a>'; }
   function txLink(h) { return '<a class="hash" href="#/tx/' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h)) + '</a>'; }
   function blkLink(h) { return '<a href="#/block/' + esc(h) + '">#' + esc(fmt(h)) + '</a>'; }
+  function card(title, icon, body, extra) { return '<section class="glass card"' + (extra || '') + '><h2><span class="ic" aria-hidden="true">' + icon + '</span>' + title + '</h2>' + body + '</section>'; }
+  function stat(n, t, col) { return '<div class="st"><span class="vbar" style="background:' + col + ';box-shadow:0 0 10px ' + col + '"></span><div><div class="n">' + n + '</div><div class="t">' + t + '</div></div></div>'; }
 
   var rid = 0;
   function rpc(method, params) {
     return fetch('/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: method, params: params || {}, id: ++rid }) })
-      .then(function (r) { if (!r.ok) throw new Error('Node antwortet nicht (HTTP ' + r.status + ')'); return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error('Node not responding (HTTP ' + r.status + ')'); return r.json(); })
       .then(function (d) { if (d.error) { var e = new Error(d.error.message); e.code = d.error.code; throw e; } return d.result; });
   }
 
-  function setLive(ok) {
+  function setLive(ok, chainId) {
     var b = $('netBadge');
-    b.title = ok ? 'Node erreichbar' : 'Node nicht erreichbar';
+    b.classList.toggle('off', !ok);
+    b.title = ok ? 'Node reachable' : 'Node not reachable';
+    b.lastChild.nodeValue = ok ? (chainId && !/test/i.test(chainId) ? chainId.toUpperCase() : 'TESTNET LIVE') : 'OFFLINE';
   }
   function fail(e) {
-    view.innerHTML = '<div class="card"><h2>⚠️ Fehler</h2><p class="dim">' + esc(e.message) + '</p><p class="small dim" style="margin-top:8px">Läuft der Node? Start: <span class="mono">./start-testnet.sh</span></p></div>';
+    stopOrbit();
+    view.innerHTML = card('Error', '⚠', '<p class="dim">' + esc(e.message) + '</p><p class="small dim" style="margin-top:8px">Is the node running? Start it with <span class="mono">./start-testnet.sh</span></p>');
   }
-  function loading() { view.innerHTML = '<div class="card dim">Lade…</div>'; }
+  function loading() { stopOrbit(); view.innerHTML = '<div class="glass card loading">Loading…</div>'; }
 
-  // ---------- Startseite ----------
+  // ---------- Orbital network (home hero) ----------
+  // Canvas 2D, no libraries: the validators circle the chain core; every new block travels
+  // from its producer into the core. The ring around the core shows the latest blocks.
+  var orbit = null;
+  function stopOrbit() { if (orbit) { orbit.stop(); orbit = null; } }
+  function startOrbit(cv, authorities) {
+    var MONO = getComputedStyle(document.body).getPropertyValue('--mono').trim(), ctx = cv.getContext('2d'), W = 0, H = 0, dpr = 1, raf = 0, alive = true, t0 = performance.now(), last = t0;
+    var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var vals = authorities.map(function (a, i) { return { addr: a, col: VCOL[i % VCOL.length], ang: i * Math.PI * 2 / authorities.length - Math.PI / 2, x: 0, y: 0, z: 0, glow: 0 }; });
+    var ring = [], pulses = [], flash = 0, spin = 0;
+    var stars = []; for (var s = 0; s < 140; s++) stars.push({ x: Math.random(), y: Math.random(), r: Math.random() * 1.3 + .3, p: Math.random() * 6.28 });
+    function size() {
+      var r = cv.getBoundingClientRect(); dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = Math.max(1, r.width); H = Math.max(1, r.height);
+      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    var ro = window.ResizeObserver ? new ResizeObserver(function () { size(); if (still) draw(0); }) : null;
+    if (ro) ro.observe(cv); else window.addEventListener('resize', size);
+    size();
+    function hexPath(cx, cy, r, rot) { ctx.beginPath(); for (var k = 0; k < 6; k++) { var a = rot + k * Math.PI / 3; ctx[k ? 'lineTo' : 'moveTo'](cx + Math.cos(a) * r, cy + Math.sin(a) * r * .92); } ctx.closePath(); }
+    function draw(dt) {
+      var t = (performance.now() - t0) / 1000, narrow = W < 700;
+      var cx = narrow ? W / 2 : W * .5, cy = narrow ? H * .5 : H * .52, R = Math.min(W * (narrow ? .40 : .30), H * .78), tilt = .34;
+      ctx.clearRect(0, 0, W, H);
+      // stars + floor grid
+      for (var i = 0; i < stars.length; i++) { var st = stars[i]; ctx.globalAlpha = .25 + .35 * Math.abs(Math.sin(t * .6 + st.p)); ctx.fillStyle = '#67e8f9'; ctx.fillRect(st.x * W, st.y * H, st.r, st.r); }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(0,240,255,.07)'; ctx.lineWidth = 1;
+      for (var g = 1; g <= 5; g++) { ctx.beginPath(); ctx.ellipse(cx, cy + R * .42, R * .38 * g, R * .38 * g * tilt * .7, 0, 0, Math.PI * 2); ctx.stroke(); }
+      // orbit path
+      ctx.strokeStyle = 'rgba(0,240,255,.22)'; ctx.setLineDash([3, 6]);
+      ctx.beginPath(); ctx.ellipse(cx, cy, R, R * tilt, 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(168,85,247,.16)'; ctx.beginPath(); ctx.ellipse(cx, cy, R * 1.12, R * tilt * 1.5, -.18, 0, Math.PI * 2); ctx.stroke();
+      // validator positions
+      spin += dt * .12;
+      vals.forEach(function (v) { var a = v.ang + spin; v.x = cx + Math.cos(a) * R; v.y = cy + Math.sin(a) * R * tilt; v.z = Math.sin(a); v.glow = Math.max(0, v.glow - dt * .8); });
+      function drawVal(v) {
+        var sc = .8 + .3 * (v.z + 1) / 2, r = 13 * sc;
+        ctx.strokeStyle = v.col; ctx.globalAlpha = .22 + .25 * v.glow; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(v.x, v.y); ctx.stroke(); ctx.globalAlpha = 1;
+        var gr = ctx.createRadialGradient(v.x, v.y, 0, v.x, v.y, r * (3 + 3 * v.glow)); gr.addColorStop(0, v.col + '55'); gr.addColorStop(1, v.col + '00');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(v.x, v.y, r * (3 + 3 * v.glow), 0, 7); ctx.fill();
+        ctx.save(); ctx.translate(v.x, v.y); ctx.rotate(t * .9 + v.ang);
+        ctx.fillStyle = '#0b1324'; ctx.strokeStyle = v.col; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(r, 0); ctx.lineTo(0, r); ctx.lineTo(-r, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.globalAlpha = .45; ctx.beginPath(); ctx.moveTo(0, -r * 1.4); ctx.lineTo(r * 1.4, 0); ctx.lineTo(0, r * 1.4); ctx.lineTo(-r * 1.4, 0); ctx.closePath(); ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.restore();
+        ctx.font = '600 11px ' + MONO;
+        var label = 'V' + (vals.indexOf(v) + 1) + ' ' + v.addr.slice(0, 8) + '…', tw = ctx.measureText(label).width + 18;
+        ctx.fillStyle = 'rgba(6,12,24,.8)'; ctx.strokeStyle = v.glow > .05 ? v.col : 'rgba(255,255,255,.16)'; ctx.lineWidth = 1;
+        var lx = v.x - tw / 2, ly = v.y - r * 2.6 - 12; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(lx, ly, tw, 22, 11); else ctx.rect(lx, ly, tw, 22); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = v.col; ctx.beginPath(); ctx.arc(lx + 10, ly + 11, 3, 0, 7); ctx.fill();
+        ctx.fillStyle = '#e6f1ff'; ctx.fillText(label, lx + 16, ly + 15);
+      }
+      vals.filter(function (v) { return v.z < 0; }).forEach(drawVal);
+      // core: block ring
+      var n = 48, rr = R * .42;
+      for (var b = 0; b < n; b++) {
+        var blk = ring[ring.length - n + b], a2 = b / n * Math.PI * 2 + t * .15;
+        var h = blk ? 6 + Math.min(blk.tx + blk.rec, 12) * 2.6 : 3, x1 = cx + Math.cos(a2) * rr, y1 = cy + Math.sin(a2) * rr * tilt;
+        ctx.strokeStyle = blk ? blk.col : 'rgba(0,240,255,.25)'; ctx.globalAlpha = blk ? .6 + .4 * Math.max(0, 1 - (performance.now() - blk.at) / 3000) : .45;
+        ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1, y1 - h); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      // core crystal
+      flash = Math.max(0, flash - dt * 1.2);
+      var cr = R * .2, glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, cr * (3 + 2 * flash));
+      glow.addColorStop(0, 'rgba(0,240,255,' + (.35 + .4 * flash) + ')'); glow.addColorStop(1, 'rgba(0,240,255,0)');
+      ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(cx, cy, cr * (3 + 2 * flash), 0, 7); ctx.fill();
+      var cg = ctx.createLinearGradient(cx - cr, cy - cr, cx + cr, cy + cr); cg.addColorStop(0, '#0a3b52'); cg.addColorStop(1, '#05182e');
+      hexPath(cx, cy, cr, t * .4); ctx.fillStyle = cg; ctx.fill(); ctx.strokeStyle = 'rgba(0,240,255,.9)'; ctx.lineWidth = 1.6; ctx.stroke();
+      hexPath(cx, cy, cr * 1.45, -t * .25); ctx.strokeStyle = 'rgba(0,240,255,.3)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.strokeStyle = 'rgba(168,85,247,.5)'; ctx.beginPath(); ctx.ellipse(cx, cy, cr * 1.9, cr * .5, t * .5, 0, 7); ctx.stroke();
+      ctx.strokeStyle = 'rgba(0,240,255,.45)'; ctx.beginPath(); ctx.ellipse(cx, cy, cr * 1.7, cr * .45, -t * .35 + 1, 0, 7); ctx.stroke();
+      ctx.fillStyle = '#e6f1ff'; ctx.font = '700 ' + Math.round(cr * .55) + 'px ' + MONO; ctx.textAlign = 'center';
+      ctx.fillText('RJC', cx, cy + cr * .2); ctx.textAlign = 'left';
+      vals.filter(function (v) { return v.z >= 0; }).forEach(drawVal);
+      // block pulses: producer -> core
+      for (var p = pulses.length - 1; p >= 0; p--) {
+        var q = pulses[p]; q.k += dt * .9;
+        if (q.k >= 1) { pulses.splice(p, 1); flash = 1; continue; }
+        var e = 1 - Math.pow(1 - q.k, 2), px = q.v.x + (cx - q.v.x) * e, py = q.v.y + (cy - q.v.y) * e;
+        var pg = ctx.createRadialGradient(px, py, 0, px, py, 14); pg.addColorStop(0, q.v.col); pg.addColorStop(1, q.v.col + '00');
+        ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(px, py, 14, 0, 7); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px, py, 2.6, 0, 7); ctx.fill();
+      }
+    }
+    function loop(now) { if (!alive) return; var dt = Math.min((now - last) / 1000, .05); last = now; if (cv.isConnected) draw(dt); else return api.stop(); raf = requestAnimationFrame(loop); }
+    var api = {
+      stop: function () { alive = false; cancelAnimationFrame(raf); if (ro) ro.disconnect(); else window.removeEventListener('resize', size); },
+      // blocks: newest first (as getBlocks returns them)
+      blocks: function (list, animate) {
+        var known = ring.length ? ring[ring.length - 1].h : -1;
+        list.slice().reverse().forEach(function (b) {
+          if (b.height <= known) return;
+          var v = vals.filter(function (x) { return x.addr === b.producer; })[0];
+          ring.push({ h: b.height, tx: b.transactions, rec: b.records, col: v ? v.col : '#67e8f9', at: animate ? performance.now() : 0 });
+          if (animate && v) { v.glow = 1; pulses.push({ v: v, k: 0 }); }
+        });
+        if (ring.length > 96) ring = ring.slice(-96);
+        if (still) draw(0);
+      }
+    };
+    if (still) draw(0); else raf = requestAnimationFrame(loop);
+    return api;
+  }
+
+  // ---------- Home ----------
+  var homeHead = -1;
+  function homeShell(i) {
+    stopOrbit();
+    var dock = i.authorities.map(function (a, k) {
+      return '<a class="vd" id="vd' + k + '" href="#/address/' + esc(a) + '"><span class="vbar" style="background:' + VCOL[k % VCOL.length] + ';box-shadow:0 0 10px ' + VCOL[k % VCOL.length] + '"></span><span><span class="n">VALIDATOR ' + (k + 1) + '</span><br><span class="a">' + esc(short(a)) + '</span></span></a>';
+    }).join('');
+    view.innerHTML =
+      '<section class="glass hero" aria-label="Network overview"><canvas id="orb" aria-hidden="true"></canvas>' +
+        '<div class="hud hud-core"><div class="k">Block height</div><div class="big" id="hH">–</div><div class="meta" id="hMeta"></div></div>' +
+        '<div class="hud hud-blk" id="hBlk"></div>' +
+        '<div class="hud hud-val" aria-label="Validators">' + dock + '</div>' +
+        '<div class="hint">Each new block flies from its validator into the core</div></section>' +
+      '<div class="glass dock" id="hStats"></div>' +
+      '<div class="grid2"><div id="hBlocks"></div><div id="hTop"></div></div><div id="hRecs"></div>';
+    orbit = startOrbit($('orb'), i.authorities);
+    homeHead = -1;
+  }
   function home() {
     Promise.all([rpc('getChainInfo'), rpc('getBlocks', { limit: 15 }), rpc('getTopAccounts', { limit: 10 }), rpc('getRecords', { limit: 8 })]).then(function (r) {
-      setLive(true);
+      if (view.dataset.p !== 'home') return;
+      setLive(true, r[0].chainId);
       var i = r[0], blocks = r[1].blocks, top = r[2].accounts, recs = r[3].records;
-      if (/test/i.test(i.chainId)) $('netBadge').textContent = 'TESTNETZ'; else $('netBadge').textContent = i.chainId;
-      var html = '<div class="card"><h2><span class="live"></span> Kette live <span class="chip">' + esc(i.chainId) + '</span><span class="chip">v' + esc(i.version) + '</span></h2>' +
-        '<div class="stats">' +
-        stat(fmt(i.height), 'Blockhöhe') +
-        stat(rjv(i.totalSupply), 'RJC im Umlauf') +
-        stat(fmt(i.accounts), 'Konten') +
-        stat(fmt(i.transactions), 'Transaktionen') +
-        stat(fmt(i.records), 'Records') +
-        stat(fmt(i.mempool.transactions + i.mempool.records), 'Wartend') +
-        '</div><div class="small dim" style="margin-top:10px">Letzter Block ' + ago(i.headTimestamp) + ' · Konsens: Proof of Authority (' + i.authorities.length + ' Validator' + (i.authorities.length > 1 ? 'en, reihum' : '') + ') · Slot ' + i.blockTime + ' s · Signatur: ML-DSA-44' + (i.peers && i.peers.length ? ' · ' + i.peers.length + ' Peer(s)' : '') + '</div></div>';
+      if (!$('orb')) homeShell(i);
+      if (orbit) orbit.blocks(blocks, homeHead >= 0);
+      homeHead = i.height;
+      $('hH').textContent = '#' + fmt(i.height);
+      $('hMeta').innerHTML = '<span class="in">●</span> ' + esc(i.chainId) + ' · v' + esc(i.version) + '<br>Last block <b>' + (i.height === 0 ? 'genesis' : ago(i.headTimestamp)) + '</b> · slot <b>' + i.blockTime + ' s</b>' + (i.peers && i.peers.length ? ' · <b>' + i.peers.length + '</b> peer' + (i.peers.length > 1 ? 's' : '') : '');
+      var hb = blocks[0];
+      if (hb) {
+        var pi = i.authorities.indexOf(hb.producer), pc = pi >= 0 ? VCOL[pi % VCOL.length] : 'var(--cyan)';
+        $('hBlk').innerHTML = '<div class="h"><span class="k">Latest block</span>' + (hb.height === 0 ? '<span class="chip orange">Genesis</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+          '<div class="big" style="font-size:26px">' + blkLink(hb.height) + '</div>' +
+          '<div class="meta">' + (hb.height === 0 ? 'Genesis block' : when(hb.timestamp)) + '</div>' +
+          '<div class="mini"><div><div class="k">Transactions</div><div class="v">' + hb.transactions + '</div></div><div><div class="k">Records</div><div class="v">' + hb.records + '</div></div>' +
+          '<div style="grid-column:1/-1"><div class="k">Produced by</div><div class="v" style="color:' + pc + '">' + (hb.producer ? (pi >= 0 ? 'V' + (pi + 1) + ' · ' : '') + esc(short(hb.producer)) : '—') + '</div></div></div>';
+        i.authorities.forEach(function (a, k) { var el = $('vd' + k); if (el) el.classList.toggle('now', a === hb.producer && hb.height > 0); });
+      }
+      $('hStats').innerHTML =
+        stat(fmt(i.height), 'Block height', '#00f0ff') +
+        stat(rjv(i.totalSupply), 'RJC supply', '#00ffa3') +
+        stat(fmt(i.accounts), 'Accounts', '#a855f7') +
+        stat(fmt(i.transactions), 'Transactions', '#ffb703') +
+        stat(fmt(i.tokens || 0), 'Tokens', '#67e8f9') +
+        stat(fmt(i.mempool.transactions + i.mempool.records), 'Pending', '#ff2a5f');
 
-      html += '<div class="grid2"><div class="card"><h2>⛓ Neueste Blöcke</h2><div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th class="num">Tx</th><th class="num">Records</th><th class="hide-s">Hash</th></tr></thead><tbody>' +
+      $('hBlocks').innerHTML = card('Latest blocks', '⛓', '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th class="num">Tx</th><th class="num">Records</th><th class="hide-s">Hash</th></tr></thead><tbody>' +
         blocks.map(function (b) {
           return '<tr><td>' + blkLink(b.height) + '</td><td class="dim">' + (b.height === 0 ? 'Genesis' : ago(b.timestamp)) + '</td><td class="num">' + b.transactions + '</td><td class="num">' + b.records + '</td><td class="hide-s mono dim">' + esc(short(b.hash)) + '</td></tr>';
-        }).join('') + '</tbody></table></div></div>';
+        }).join('') + '</tbody></table></div>');
 
-      html += '<div class="card"><h2>🏆 Größte Konten</h2><div class="tbl-wrap"><table><thead><tr><th>Adresse</th><th class="num">RJC</th><th class="num">Anteil</th></tr></thead><tbody>' +
+      $('hTop').innerHTML = card('Top accounts', '◆', '<div class="tbl-wrap"><table><thead><tr><th>Address</th><th class="num">RJC</th><th class="num">Share</th></tr></thead><tbody>' +
         (top.length ? top.map(function (a) {
-          return '<tr><td>' + aLink(a.address) + '</td><td class="num">' + rjv(a.balance) + '</td><td class="num dim">' + (a.share * 100).toFixed(2) + ' %</td></tr>';
-        }).join('') : '<tr><td colspan="3" class="dim">Noch keine Konten</td></tr>') + '</tbody></table></div></div></div>';
+          return '<tr><td>' + aLink(a.address) + '</td><td class="num">' + rjv(a.balance) + '</td><td class="num dim">' + (a.share * 100).toFixed(2) + '%</td></tr>';
+        }).join('') : '<tr><td colspan="3" class="dim">No accounts yet</td></tr>') + '</tbody></table></div>');
 
-      if (recs.length) {
-        html += '<div class="card"><h2>📝 Neueste Records</h2><div class="tbl-wrap"><table><thead><tr><th>Art</th><th>Block</th><th>Zeit</th><th>Hash</th></tr></thead><tbody>' +
-          recs.map(function (x) {
-            return '<tr><td><span class="chip cyan">' + esc(x.kind) + '</span></td><td>' + blkLink(x.blockHeight) + '</td><td class="dim">' + ago(x.blockTimestamp) + '</td><td><a class="hash" href="#/record/' + esc(x.hash) + '">' + esc(short(x.hash)) + '</a></td></tr>';
-          }).join('') + '</tbody></table></div></div>';
-      }
-      view.innerHTML = html;
-    }).catch(function (e) { setLive(false); fail(e); });
+      $('hRecs').innerHTML = recs.length ? card('Latest records', '✎', '<div class="tbl-wrap"><table><thead><tr><th>Kind</th><th>Block</th><th>Time</th><th>Hash</th></tr></thead><tbody>' +
+        recs.map(function (x) {
+          return '<tr><td><span class="chip cyan">' + esc(x.kind) + '</span></td><td>' + blkLink(x.blockHeight) + '</td><td class="dim">' + ago(x.blockTimestamp) + '</td><td><a class="hash" href="#/record/' + esc(x.hash) + '">' + esc(short(x.hash)) + '</a></td></tr>';
+        }).join('') + '</tbody></table></div>') : '';
+    }).catch(function (e) { setLive(false); if (!$('orb')) fail(e); });
   }
-  function stat(n, t) { return '<div class="stat"><div class="n">' + n + '</div><div class="t">' + t + '</div></div>'; }
 
   // ---------- Block ----------
   function block(h) {
     loadTokDec().then(function () { return rpc('getBlock', { height: Number(h) }); }).then(function (b) {
       var txs = b.transactions || [], recs = b.records || [];
-      var html = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>⛓ Block #' + fmt(b.height) + (b.height === 0 ? ' <span class="chip orange">Genesis</span>' : '') + '</h2><dl class="kv">' +
+      var html = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Block #' + fmt(b.height) + '</h1>' + (b.height === 0 ? '<span class="chip orange">Genesis</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+        card('Details', '⛓', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(b.hash) + '</dd>' +
-        '<dt>Vorheriger Block</dt><dd class="mono">' + (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">' + esc(b.previous_hash) + '</a>' : esc(b.previous_hash)) + '</dd>' +
-        '<dt>Zeit</dt><dd>' + when(b.timestamp) + '</dd>' +
-        '<dt>Transaktionen</dt><dd>' + txs.length + '</dd>' +
+        '<dt>Previous block</dt><dd class="mono">' + (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">' + esc(b.previous_hash) + '</a>' : esc(b.previous_hash)) + '</dd>' +
+        '<dt>Time</dt><dd>' + when(b.timestamp) + '</dd>' +
+        '<dt>Transactions</dt><dd>' + txs.length + '</dd>' +
         '<dt>Records</dt><dd>' + recs.length + '</dd>' +
-        '</dl><div class="row" style="margin-top:12px">' +
-        (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">← #' + fmt(b.height - 1) + '</a>' : '') +
-        '<a href="#/block/' + (b.height + 1) + '">#' + fmt(b.height + 1) + ' →</a></div></div>';
+        '</dl><div class="row" style="margin-top:16px">' +
+        (b.height > 0 ? '<a class="btn ghost sm" href="#/block/' + (b.height - 1) + '">← #' + fmt(b.height - 1) + '</a>' : '') +
+        '<a class="btn ghost sm" href="#/block/' + (b.height + 1) + '">#' + fmt(b.height + 1) + ' →</a></div>');
       if (txs.length) {
-        html += '<div class="card"><h2>💸 Transaktionen</h2><div class="tbl-wrap"><table><thead><tr><th>Von</th><th>An</th><th class="num">Betrag</th><th class="num">Gebühr</th></tr></thead><tbody>' +
+        html += card('Transactions', '⇄', '<div class="tbl-wrap"><table><thead><tr><th>From</th><th>To</th><th class="num">Amount</th><th class="num">Fee</th></tr></thead><tbody>' +
           txs.map(function (t) {
             return '<tr><td>' + aLink(rjA(t.from)) + '</td><td>' + aLink(rjA(t.to)) + '</td><td class="num">' + txAmount(t) + '</td><td class="num dim">' + rjv(t.fee) + '</td></tr>';
-          }).join('') + '</tbody></table></div></div>';
+          }).join('') + '</tbody></table></div>');
       }
       if (recs.length) {
-        html += '<div class="card"><h2>📝 Records</h2>' + recs.map(function (r) {
-          return '<div style="margin-bottom:10px"><span class="chip cyan">' + esc(r.kind) + '</span> <span class="small dim">' + when(r.timestamp) + '</span><pre>' + esc(pretty(r.payload)) + '</pre></div>';
-        }).join('') + '</div>';
+        html += card('Records', '✎', recs.map(function (r) {
+          return '<div style="margin-bottom:12px"><span class="chip cyan">' + esc(r.kind) + '</span> <span class="small dim">' + when(r.timestamp) + '</span><pre style="margin-top:6px">' + esc(pretty(r.payload)) + '</pre></div>';
+        }).join(''));
       }
       view.innerHTML = html;
     }).catch(fail);
   }
   function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } }
 
-  // ---------- Transaktion ----------
+  // ---------- Transaction ----------
   function tx(h) {
     loadTokDec().then(function () { return rpc('getTransaction', { hash: h }); }).then(function (t) {
       var a = t.action, extra = '';
       if (a) {
-        extra = '<dt>Art</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
-          '<dt>' + (a.type === 'token_create' ? 'Anfangsmenge' : 'Menge') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
-          (a.type === 'token_create' ? '<dt>Nachkommastellen</dt><dd>' + esc(a.decimals) + '</dd><dt>Nachprägbar</dt><dd>' + (a.mintable ? 'ja' : 'nein') + '</dd>' : '');
+        extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
+          '<dt>' + (a.type === 'token_create' ? 'Initial supply' : 'Amount') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
+          (a.type === 'token_create' ? '<dt>Decimals</dt><dd>' + esc(a.decimals) + '</dd><dt>Mintable</dt><dd>' + (a.mintable ? 'yes' : 'no') + '</dd>' : '');
       }
-      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>💸 Transaktion ' + (t.blockHeight == null ? '<span class="chip orange">wartet auf Block</span>' : '<span class="chip green">bestätigt</span>') + '</h2><dl class="kv">' +
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Transaction</h1>' + (t.blockHeight == null ? '<span class="chip orange">waiting for block</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+        card('Details', '⇄', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(t.hash) + '</dd>' +
         '<dt>Block</dt><dd>' + (t.blockHeight == null ? '–' : blkLink(t.blockHeight)) + '</dd>' +
-        '<dt>Von</dt><dd><a class="mono" href="#/address/' + esc(t.from) + '">' + esc(t.from) + '</a></dd>' +
-        '<dt>An</dt><dd><a class="mono" href="#/address/' + esc(t.to) + '">' + esc(t.to) + '</a></dd>' +
-        (a ? extra : '<dt>Betrag</dt><dd><b>' + rjc(t.amount) + '</b></dd>') +
-        '<dt>Gebühr</dt><dd>' + rjc(t.fee) + '</dd>' +
+        '<dt>From</dt><dd><a class="mono" href="#/address/' + esc(t.from) + '">' + esc(t.from) + '</a></dd>' +
+        '<dt>To</dt><dd><a class="mono" href="#/address/' + esc(t.to) + '">' + esc(t.to) + '</a></dd>' +
+        (a ? extra : '<dt>Amount</dt><dd><b>' + rjc(t.amount) + '</b></dd>') +
+        '<dt>Fee</dt><dd>' + rjc(t.fee) + '</dd>' +
         '<dt>Nonce</dt><dd>' + t.nonce + '</dd>' +
-        '<dt>Zeit</dt><dd>' + when(t.timestamp) + '</dd>' +
-        '</dl></div>';
+        '<dt>Time</dt><dd>' + when(t.timestamp) + '</dd>' +
+        '</dl>');
       if (t.blockHeight == null) timer = setTimeout(function () { route(); }, 3000);
     }).catch(function (e) {
       if (e.code === -32001) return record(h);
@@ -288,41 +523,43 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   function record(h) {
     rpc('getRecord', { hash: h }).then(function (r) {
       if (r.pending) {
-        view.innerHTML = '<div class="card"><h2>📝 Record <span class="chip orange">wartet auf Block</span></h2><p class="mono">' + esc(r.hash) + '</p></div>';
+        view.innerHTML = card('Record <span class="chip orange">waiting for block</span>', '✎', '<p class="mono">' + esc(r.hash) + '</p>');
         timer = setTimeout(function () { route(); }, 3000);
         return;
       }
-      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>📝 Record <span class="chip cyan">' + esc(r.kind) + '</span><span class="chip green">festgeschrieben</span></h2><dl class="kv">' +
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Record</h1><span class="chip cyan">' + esc(r.kind) + '</span><span class="chip green">anchored</span></div>' +
+        card('Details', '✎', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(r.hash) + '</dd>' +
         '<dt>Block</dt><dd>' + blkLink(r.blockHeight) + ' · ' + when(r.blockTimestamp) + '</dd>' +
-        '<dt>Signiert von</dt><dd><a class="mono" href="#/address/' + esc(r.signer) + '">' + esc(r.signer) + '</a></dd>' +
-        '<dt>Erstellt</dt><dd>' + when(r.timestamp) + '</dd>' +
-        '</dl><h2 style="margin-top:14px">Inhalt</h2><pre>' + esc(pretty(r.payload)) + '</pre>' +
-        '<div class="notice">Dieser Eintrag ist mit einer ML-DSA-44-Signatur gesichert und in Block #' + fmt(r.blockHeight) + ' verankert. Jede spätere Änderung würde die Prüfung der Kette brechen.</div></div>';
+        '<dt>Signed by</dt><dd><a class="mono" href="#/address/' + esc(r.signer) + '">' + esc(r.signer) + '</a></dd>' +
+        '<dt>Created</dt><dd>' + when(r.timestamp) + '</dd>' +
+        '</dl>') +
+        card('Content', '{ }', '<pre>' + esc(pretty(r.payload)) + '</pre>' +
+        '<div class="notice">This record is secured with an ML-DSA-44 signature and anchored in block #' + fmt(r.blockHeight) + '. Any later change would break verification of the chain.</div>');
     }).catch(function (e) {
-      if (e.code === -32001) { view.innerHTML = '<div class="card"><h2>Nichts gefunden</h2><p class="dim">Kein Block, keine Transaktion und kein Record mit diesem Hash.</p></div>'; return; }
+      if (e.code === -32001) { view.innerHTML = card('Nothing found', '∅', '<p class="dim">No block, transaction or record with this hash.</p>'); return; }
       fail(e);
     });
   }
 
-  // ---------- Adresse ----------
+  // ---------- Address ----------
   function address(a) {
     loadTokDec().then(function () { return rpc('getAddressTxs', { address: a, limit: 100 }); }).then(function (d) {
       var toks = (d.tokens || []).map(function (t) { return '<tr><td>' + tokLink(t.symbol) + '</td><td class="dim">' + esc(t.name) + '</td><td class="num">' + tokv(t.balance, t.decimals) + '</td></tr>'; }).join('');
-      var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
+      var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip violet">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
-        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">pending</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
       }).join('');
-      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>👛 Adresse ' + tags + '</h2><div class="mono" style="margin-bottom:12px">' + esc(d.address) + '</div>' +
-        '<div class="stats" style="grid-template-columns:repeat(3,1fr)">' + stat(rjv(d.balance), 'RJC Guthaben') + stat(fmt(d.nonce), 'Gesendete Tx') + stat(fmt(d.transactions.length), 'Tx angezeigt') + '</div></div>' +
-        (toks ? '<div class="card"><h2>🪙 Tokens</h2><div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Name</th><th class="num">Guthaben</th></tr></thead><tbody>' + toks + '</tbody></table></div></div>' : '') +
-        '<div class="card"><h2>💸 Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">Betrag</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Transaktionen.' + (d.balance ? '' : ' Hol dir Test-RJC im <a href="#/faucet">Faucet</a>.') + '</p>') + '</div>';
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Address</h1>' + tags + '</div>' +
+        '<section class="glass card"><div class="mono" style="margin-bottom:14px">' + esc(d.address) + '</div>' +
+        '<div class="dock" style="grid-template-columns:repeat(3,1fr);padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00ffa3') + stat(fmt(d.nonce), 'Sent tx', '#00f0ff') + stat(fmt(d.transactions.length), 'Tx shown', '#a855f7') + '</div></section>' +
+        (toks ? card('Tokens', '◈', '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Name</th><th class="num">Balance</th></tr></thead><tbody>' + toks + '</tbody></table></div>') : '') +
+        card('Transactions', '⇄', rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th>Counterparty</th><th class="num">Amount</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">No transactions yet.' + (units(d.balance) > 0n ? '' : ' Get test RJC from the <a href="#/faucet/' + esc(d.address) + '">faucet</a>.') + '</p>');
       if (d.transactions.some(function (t) { return t.blockHeight == null; })) timer = setTimeout(function () { route(); }, 3000);
     }).catch(fail);
   }
 
-  // ---------- Faucet ----------
   // ---------- Tokens ----------
   function tokens() {
     Promise.all([loadTokDec(), rpc('getChainInfo')]).then(function (r) {
@@ -330,9 +567,9 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       var rows = list.map(function (t) {
         return '<tr><td>' + tokLink(t.symbol) + '</td><td>' + esc(t.name) + '</td><td class="num">' + tokv(t.supply, t.decimals) + '</td><td class="num">' + fmt(t.holders) + '</td><td class="hide-s">' + aLink(rjA(t.owner)) + '</td><td>' + blkLink(t.created_height) + '</td></tr>';
       }).join('');
-      view.innerHTML = '<div class="card"><h2>🪙 Tokens auf RJ Chain <span class="chip">' + fmt(list.length) + '</span></h2>' +
-        '<p class="small dim" style="margin-bottom:10px">Jeder kann einen eigenen Token anlegen (Wallet → „Token anlegen“). Das kostet einmalig ' + rjv(ci.tokenCreateFee) + ' RJC Gebühr; jedes Symbol gibt es nur einmal.</p>' +
-        (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Symbol</th><th>Name</th><th class="num">Menge</th><th class="num">Inhaber</th><th class="hide-s">Ersteller</th><th>Seit Block</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Tokens.</p>') + '</div>';
+      view.innerHTML = '<div class="page-h"><h1>Tokens on RJ Chain</h1><span class="chip cyan">' + fmt(list.length) + '</span></div>' +
+        card('All tokens', '◈', '<p class="small dim" style="margin-bottom:12px">Anyone can create their own token (Wallet → “Create token”). It costs a one-time fee of ' + rjv(ci.tokenCreateFee) + ' RJC; every symbol exists only once.</p>' +
+        (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Symbol</th><th>Name</th><th class="num">Supply</th><th class="num">Holders</th><th class="hide-s">Creator</th><th>Since block</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">No tokens yet.</p>'));
     }).catch(fail);
   }
   function token(sym) {
@@ -340,46 +577,48 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       TOKDEC[t.symbol] = t.decimals;
       var hold = (t.topHolders || []).map(function (h) {
         var share = units(t.supply) > 0n ? Number(units(h.balance) * 10000n / units(t.supply)) / 100 : 0;
-        return '<tr><td>' + aLink(h.address) + '</td><td class="num">' + tokv(h.balance, t.decimals) + '</td><td class="num dim">' + share.toLocaleString('de-DE') + ' %</td></tr>';
+        return '<tr><td>' + aLink(h.address) + '</td><td class="num">' + tokv(h.balance, t.decimals) + '</td><td class="num dim">' + share.toLocaleString(LOC) + '%</td></tr>';
       }).join('');
-      view.innerHTML = '<a class="back" href="#/tokens">← Tokens</a><div class="card"><h2>🪙 ' + esc(t.symbol) + ' <span class="chip">' + esc(t.name) + '</span>' + (t.mintable ? '<span class="chip orange">nachprägbar</span>' : '<span class="chip green">feste Menge</span>') + '</h2><dl class="kv">' +
-        '<dt>Menge im Umlauf</dt><dd><b>' + tokv(t.supply, t.decimals) + ' ' + esc(t.symbol) + '</b></dd>' +
-        '<dt>Nachkommastellen</dt><dd>' + esc(t.decimals) + '</dd>' +
-        '<dt>Inhaber</dt><dd>' + fmt(t.holders) + '</dd>' +
-        '<dt>Ersteller</dt><dd><a class="mono" href="#/address/' + esc(rjA(t.owner)) + '">' + esc(rjA(t.owner)) + '</a></dd>' +
-        '<dt>Angelegt in Block</dt><dd>' + blkLink(t.created_height) + '</dd></dl></div>' +
-        '<div class="card"><h2>🏆 Größte Inhaber</h2>' + (hold ? '<div class="tbl-wrap"><table><thead><tr><th>Adresse</th><th class="num">Guthaben</th><th class="num">Anteil</th></tr></thead><tbody>' + hold + '</tbody></table></div>' : '<p class="dim">Niemand hält diesen Token.</p>') + '</div>';
-    }).catch(function (e) { view.innerHTML = '<div class="card"><h2>Token nicht gefunden</h2><p class="dim">' + esc(e.message) + '</p></div>'; });
+      view.innerHTML = '<a class="back" href="#/tokens">← Tokens</a><div class="page-h"><h1>' + esc(t.symbol) + '</h1><span class="chip">' + esc(t.name) + '</span>' + (t.mintable ? '<span class="chip orange">mintable</span>' : '<span class="chip green">fixed supply</span>') + '</div>' +
+        card('Details', '◈', '<dl class="kv">' +
+        '<dt>Supply</dt><dd><b>' + tokv(t.supply, t.decimals) + ' ' + esc(t.symbol) + '</b></dd>' +
+        '<dt>Decimals</dt><dd>' + esc(t.decimals) + '</dd>' +
+        '<dt>Holders</dt><dd>' + fmt(t.holders) + '</dd>' +
+        '<dt>Creator</dt><dd><a class="mono" href="#/address/' + esc(rjA(t.owner)) + '">' + esc(rjA(t.owner)) + '</a></dd>' +
+        '<dt>Created in block</dt><dd>' + blkLink(t.created_height) + '</dd></dl>') +
+        card('Top holders', '◆', hold ? '<div class="tbl-wrap"><table><thead><tr><th>Address</th><th class="num">Balance</th><th class="num">Share</th></tr></thead><tbody>' + hold + '</tbody></table></div>' : '<p class="dim">Nobody holds this token.</p>');
+    }).catch(function (e) { view.innerHTML = card('Token not found', '∅', '<p class="dim">' + esc(e.message) + '</p>'); });
   }
 
+  // ---------- Faucet ----------
   function faucet(pre) {
     rpc('getFaucetInfo').then(function (f) {
       if (!f.enabled) {
-        view.innerHTML = '<div class="card"><h2>🚰 Faucet</h2><p class="dim">Der Faucet ist auf diesem Node nicht eingeschaltet.</p></div>';
+        view.innerHTML = card('Faucet', '⛲', '<p class="dim">The faucet is not enabled on this node.</p>');
         return;
       }
-      view.innerHTML = '<div class="card"><h2>🚰 Faucet – kostenlose Test-RJC</h2>' +
-        '<p class="dim small" style="margin-bottom:12px">Pro Adresse ' + rjc(f.amount) + ', einmal pro ' + Math.round(f.cooldownSeconds / 60) + ' Min. Test-RJC haben keinen Wert und gelten nur in diesem Testnetz. Noch Vorrat: ' + rjc(f.balance) + '.</p>' +
-        '<form class="search" id="fForm" autocomplete="off"><input class="inp" id="fAddr" placeholder="Deine Adresse (RJ…)" spellcheck="false" value="' + esc(pre || '') + '"><button class="btn" id="fBtn" type="submit">Test-RJC holen</button></form>' +
+      view.innerHTML = '<div class="page-h"><h1>Faucet</h1><span class="chip green">free test RJC</span></div>' +
+        card('Get test RJC', '⛲', '<p class="dim small" style="margin-bottom:14px">' + rjc(f.amount) + ' per address, once every ' + Math.round(f.cooldownSeconds / 60) + ' min. Test RJC have no value and only exist on this test network. Remaining: ' + rjc(f.balance) + '.</p>' +
+        '<form class="search" id="fForm" autocomplete="off"><input class="inp" id="fAddr" placeholder="Your address (RJ…)" spellcheck="false" value="' + esc(pre || '') + '"><button class="btn go" id="fBtn" type="submit">Get test RJC</button></form>' +
         '<div class="err" id="fMsg"></div>' +
-        '<div class="notice">Noch keine Adresse? Lege mit dem Wallet-Programm eine an: <span class="mono">rj-cli new</span> – siehe <a href="#/wallet">Wallet</a>.</div></div>';
+        '<div class="notice">No address yet? Create one in the <a href="#/wallet">browser wallet</a> or with the command-line wallet: <span class="mono">rj-cli new</span>.</div>');
       $('fForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var a = $('fAddr').value.trim(), m = $('fMsg'), b = $('fBtn');
-        if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) { m.className = 'err'; m.textContent = 'Ungültige Adresse – erwartet RJ + 64 Hex-Zeichen.'; return; }
+        if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) { m.className = 'err'; m.textContent = 'Invalid address – expected RJ + 64 hex characters.'; return; }
         b.disabled = true; m.textContent = '';
         rpc('faucet', { address: a }).then(function (r) {
           m.className = 'err ok';
-          m.innerHTML = '✅ ' + rjc(f.amount) + ' unterwegs – im nächsten Block bestätigt. Tx: ' + txLink(r.txHash) + ' · <a href="#/address/' + esc(a) + '">Adresse ansehen</a>';
+          m.innerHTML = '✓ ' + rjc(f.amount) + ' on the way – confirmed in the next block. Tx: ' + txLink(r.txHash) + ' · <a href="#/address/' + esc(a) + '">View address</a>';
           b.disabled = false;
         }).catch(function (e2) { m.className = 'err'; m.textContent = e2.message; b.disabled = false; });
       });
     }).catch(fail);
   }
 
-  // ---------- Wallet (im Browser) ----------
-  // Schlüssel entstehen hier im Browser (ML-DSA-44) und werden nur verschlüsselt gespeichert
-  // (Passwort -> PBKDF2-SHA256, 310.000 Runden -> AES-256-GCM). Der Node sieht nie einen privaten Schlüssel.
+  // ---------- Wallet (in the browser) ----------
+  // Keys are generated here in the browser (ML-DSA-44) and only stored encrypted
+  // (password -> PBKDF2-SHA256, 310,000 rounds -> AES-256-GCM). The node never sees a private key.
   var WKEY = 'rjchain.wallet.v1', W = null, wTimer = null, LOCK_MS = 15 * 60 * 1000;
   var te = new TextEncoder();
   function hex(b) { return Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); }
@@ -405,7 +644,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
         pt = new Uint8Array(pt);
         if (o.kind === 'seed') { var kp = RJPQ.keygen(pt); return { pk: kp.publicKey, sk: kp.secretKey, seed: pt, address: o.address }; }
         return { pk: unhex(o.public_key), sk: pt, address: o.address };
-      }, function () { throw new Error('Falsches Passwort'); });
+      }, function () { throw new Error('Wrong password'); });
   }
   function touch() { clearTimeout(wTimer); wTimer = setTimeout(function () { W = null; if (view.dataset.p === 'wallet') route(); }, LOCK_MS); }
   function pqReady() { return typeof RJPQ !== 'undefined' && window.crypto && crypto.subtle; }
@@ -415,7 +654,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     a.download = name; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
-  // Transaktion exakt so serialisieren wie der Node (bincode): Strings mit u64-Länge, Zahlen little-endian
+  // Serialise a transaction exactly like the node (bincode): strings with u64 length, numbers little-endian
   function txSignable(t) {
     var parts = [], n = 0;
     function str(s) { var b = te.encode(s); u64(BigInt(b.length)); parts.push(b); n += b.length; }
@@ -426,7 +665,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
     return out;
   }
-  // Token-Transaktion: Präfix RJ-TOKEN-v1 + feste Felder (wie Transaction::signable_data im Node)
+  // Token transaction: prefix RJ-TOKEN-v1 + fixed fields (like Transaction::signable_data in the node)
   function tokSignable(t) {
     var parts = [], n = 0, a = t.action;
     function str(s) { var b = te.encode(s); u64(BigInt(b.length)); parts.push(b); n += b.length; }
@@ -448,10 +687,10 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       return rpc('sendRawTransaction', { tx: t });
     });
   }
-  function pwField(id, ph, auto) { return '<input class="inp" type="password" id="' + id + '" placeholder="' + ph + '" autocomplete="' + auto + '" style="font-family:inherit">'; }
+  function pwField(id, ph, auto) { return '<input class="inp" type="password" id="' + id + '" placeholder="' + ph + '" autocomplete="' + auto + '" style="font-family:var(--sans)">'; }
 
   function wallet() {
-    if (!pqReady()) { view.innerHTML = '<div class="card"><h2>👛 Wallet</h2><p class="dim">Die Wallet braucht einen sicheren Kontext. Bitte über <b>http://localhost:8545</b> öffnen.</p></div>'; return; }
+    if (!pqReady()) { view.innerHTML = card('Wallet', '◇', '<p class="dim">The wallet needs a secure context. Please open it via <b>http://localhost:8545</b> or an https address.</p>'); return; }
     var o = wLoad();
     if (!o) return walletSetup();
     if (!W) return walletUnlock(o);
@@ -462,40 +701,41 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       var tokOpts = (d.tokens || []).map(function (t) { return '<option value="' + esc(t.symbol) + '" data-dec="' + esc(t.decimals) + '">' + esc(t.symbol) + ' (' + tokv(t.balance, t.decimals) + ')</option>'; }).join('');
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
-        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">pending</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
       }).join('');
-      view.innerHTML = '<div class="card"><h2>👛 Meine Wallet <span class="chip green">entsperrt</span><span style="flex:1"></span><button class="btn" id="wLock" style="padding:6px 12px;background:var(--bg3);color:var(--text)">🔒 Sperren</button></h2>' +
-        '<div class="small dim">Adresse</div><div class="row"><span class="mono" id="wAddr">' + esc(W.address) + '</span><button class="btn" id="wCopy" style="padding:5px 10px;font-size:.78em">Kopieren</button></div>' +
-        '<div class="stats" style="grid-template-columns:repeat(2,1fr);margin-top:12px">' + stat(rjv(d.balance), 'RJC Guthaben') + stat(fmt(d.nonce), 'Gesendete Tx') + '</div>' +
-        (units(d.balance) === 0n ? '<div class="notice">Noch kein Guthaben? <a href="#/faucet/' + esc(W.address) + '">Test-RJC im Faucet holen</a></div>' : '') + '</div>' +
-        '<div class="card"><h2>📤 RJC senden</h2><form id="sForm" autocomplete="off" style="display:grid;gap:8px">' +
-        '<input class="inp" id="sTo" placeholder="Empfänger (RJ…)" spellcheck="false">' +
-        '<div class="row"><input class="inp" id="sAmt" placeholder="Betrag in RJC, z. B. 12,5" inputmode="decimal" style="font-family:inherit"><input class="inp" id="sFee" value="0,0001" inputmode="decimal" title="Gebühr in RJC" style="max-width:150px;font-family:inherit"></div>' +
-        '<div class="small dim">Gebühr in RJC (mindestens ' + rjv(ci.minFee) + '). Sie geht an den Validator, der den Block erzeugt.</div>' +
-        '<button class="btn" id="sBtn" type="submit">Prüfen &amp; senden</button><div class="err" id="sMsg"></div></form></div>' +
-        '<div class="grid2"><div class="card"><h2>🪙 Meine Tokens</h2>' + (myToks ? '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th class="num">Guthaben</th></tr></thead><tbody>' + myToks + '</tbody></table></div>' : '<p class="dim small">Noch keine Tokens.</p>') +
-        (tokOpts ? '<h2 style="margin-top:14px">📤 Token senden</h2><form id="tForm" autocomplete="off" style="display:grid;gap:8px"><select class="inp" id="tSym" style="font-family:inherit">' + tokOpts + '</select>' +
-          '<input class="inp" id="tTo" placeholder="Empfänger (RJ…)" spellcheck="false"><div class="row"><input class="inp" id="tAmt" placeholder="Menge" inputmode="decimal" style="font-family:inherit"><input class="inp" id="tFee" value="0,0001" inputmode="decimal" title="Gebühr in RJC" style="max-width:150px;font-family:inherit"></div>' +
-          '<button class="btn" id="tBtn" type="submit">Token senden</button><div class="err" id="tMsg"></div></form>' : '') + '</div>' +
-        '<div class="card"><h2>✨ Token anlegen</h2><form id="kForm" autocomplete="off" style="display:grid;gap:8px">' +
-        '<div class="row"><input class="inp" id="kSym" placeholder="Symbol, z. B. GOLD" maxlength="10" spellcheck="false" style="max-width:170px;text-transform:uppercase"><input class="inp" id="kName" placeholder="Name, z. B. RJ Gold Token" maxlength="40" style="font-family:inherit"></div>' +
-        '<div class="row"><input class="inp" id="kSup" placeholder="Anfangsmenge" inputmode="decimal" style="font-family:inherit"><input class="inp" id="kDec" type="number" min="0" max="18" value="8" title="Nachkommastellen" style="max-width:110px"></div>' +
-        '<label class="small"><input type="checkbox" id="kMint"> später nachprägbar (nur durch mich)</label>' +
-        '<div class="small dim">Kostet ' + rjv(ci.tokenCreateFee) + ' RJC Gebühr. Symbol: 2–10 Zeichen A–Z/0–9, nicht „RJC“, jedes Symbol nur einmal.</div>' +
-        '<button class="btn" id="kBtn" type="submit">Token anlegen</button><div class="err" id="kMsg"></div></form></div></div>' +
-        '<div class="card"><h2>💸 Letzte Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">RJC</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine.</p>') + '</div>' +
-        '<div class="card"><h2>🔐 Sicherung</h2><p class="small dim" style="margin-bottom:10px">Die Wallet liegt nur in diesem Browser. Lade eine Sicherung herunter – sonst ist das Guthaben weg, wenn der Browser-Speicher gelöscht wird.</p>' +
-        '<div class="row"><button class="btn" id="wBackup">⬇ Sicherung (verschlüsselt)</button><button class="btn" id="wExport" style="background:var(--bg3);color:var(--text)">Für rj-cli exportieren (unverschlüsselt)</button><button class="btn" id="wDelete" style="background:transparent;color:var(--red);border:1px solid var(--red)">Wallet aus Browser löschen</button></div></div>';
+      var numStyle = ' style="font-family:var(--mono)"';
+      view.innerHTML = '<div class="page-h"><h1>My wallet</h1><span class="chip green">unlocked</span><span style="flex:1"></span><button class="btn ghost sm" id="wLock">🔒 Lock</button></div>' +
+        '<section class="glass card"><div class="k">Address</div><div class="row" style="margin:4px 0 14px"><span class="mono" id="wAddr">' + esc(W.address) + '</span><button class="btn ghost sm" id="wCopy">Copy</button></div>' +
+        '<div class="dock" style="grid-template-columns:repeat(2,1fr);padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00ffa3') + stat(fmt(d.nonce), 'Sent tx', '#00f0ff') + '</div>' +
+        (units(d.balance) === 0n ? '<div class="notice">No balance yet? <a href="#/faucet/' + esc(W.address) + '">Get test RJC from the faucet</a></div>' : '') + '</section>' +
+        card('Send RJC', '↑', '<form id="sForm" class="form" autocomplete="off">' +
+        '<input class="inp" id="sTo" placeholder="Recipient (RJ…)" spellcheck="false">' +
+        '<div class="row"><input class="inp" id="sAmt" placeholder="Amount in RJC, e.g. 12.5" inputmode="decimal"' + numStyle + '><input class="inp" id="sFee" value="0.0001" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
+        '<div class="small dim">Fee in RJC (at least ' + rjv(ci.minFee) + '). It goes to the validator that produces the block.</div>' +
+        '<button class="btn" id="sBtn" type="submit">Review &amp; send</button><div class="err" id="sMsg"></div></form>') +
+        '<div class="grid2">' + card('My tokens', '◈', (myToks ? '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th class="num">Balance</th></tr></thead><tbody>' + myToks + '</tbody></table></div>' : '<p class="dim small">No tokens yet.</p>') +
+        (tokOpts ? '<h2 style="margin-top:18px"><span class="ic">↑</span>Send token</h2><form id="tForm" class="form" autocomplete="off"><select class="inp" id="tSym">' + tokOpts + '</select>' +
+          '<input class="inp" id="tTo" placeholder="Recipient (RJ…)" spellcheck="false"><div class="row"><input class="inp" id="tAmt" placeholder="Amount" inputmode="decimal"' + numStyle + '><input class="inp" id="tFee" value="0.0001" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
+          '<button class="btn" id="tBtn" type="submit">Send token</button><div class="err" id="tMsg"></div></form>' : '')) +
+        card('Create token', '✦', '<form id="kForm" class="form" autocomplete="off">' +
+        '<div class="row"><input class="inp" id="kSym" placeholder="Symbol, e.g. GOLD" maxlength="10" spellcheck="false" style="max-width:180px;text-transform:uppercase"><input class="inp" id="kName" placeholder="Name, e.g. RJ Gold Token" maxlength="40" style="font-family:var(--sans)"></div>' +
+        '<div class="row"><input class="inp" id="kSup" placeholder="Initial supply" inputmode="decimal"' + numStyle + '><input class="inp" id="kDec" type="number" min="0" max="18" value="8" title="Decimals" style="max-width:120px"></div>' +
+        '<label class="small"><input type="checkbox" id="kMint"> mintable later (only by me)</label>' +
+        '<div class="small dim">Costs a fee of ' + rjv(ci.tokenCreateFee) + ' RJC. Symbol: 2–10 characters A–Z/0–9, not “RJC”, each symbol only once.</div>' +
+        '<button class="btn go" id="kBtn" type="submit">Create token</button><div class="err" id="kMsg"></div></form>') + '</div>' +
+        card('Recent transactions', '⇄', rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th>Counterparty</th><th class="num">Amount</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">None yet.</p>') +
+        card('Backup', '⛨', '<p class="small dim" style="margin-bottom:12px">The wallet only lives in this browser. Download a backup – otherwise the balance is lost when the browser storage is cleared.</p>' +
+        '<div class="row"><button class="btn" id="wBackup">⬇ Backup (encrypted)</button><button class="btn ghost" id="wExport">Export for rj-cli (unencrypted)</button><button class="btn danger" id="wDelete">Delete wallet from browser</button></div>');
       $('wLock').onclick = function () { W = null; route(); };
-      $('wCopy').onclick = function () { navigator.clipboard.writeText(W.address).then(function () { $('wCopy').textContent = '✓ kopiert'; }); };
-      $('wBackup').onclick = function () { download('rj-wallet-' + W.address.slice(2, 10) + '-sicherung.json', wLoad()); };
+      $('wCopy').onclick = function () { navigator.clipboard.writeText(W.address).then(function () { $('wCopy').textContent = '✓ Copied'; }); };
+      $('wBackup').onclick = function () { download('rj-wallet-' + W.address.slice(2, 10) + '-backup.json', wLoad()); };
       $('wExport').onclick = function () {
-        if (!confirm('Die Datei enthält deinen privaten Schlüssel UNVERSCHLÜSSELT. Wer sie hat, kann über dein Guthaben verfügen. Trotzdem exportieren?')) return;
+        if (!confirm('This file contains your private key UNENCRYPTED. Anyone who has it can spend your balance. Export anyway?')) return;
         download('wallet.json', { public_key: hex(W.pk), secret_key: hex(W.seed || W.sk), address: W.address });
       };
       $('wDelete').onclick = function () {
-        var t = prompt('Wallet wirklich aus diesem Browser löschen? Ohne Sicherung ist das Guthaben verloren.\nZum Bestätigen LÖSCHEN eingeben:');
-        if (t === 'LÖSCHEN') { localStorage.removeItem(WKEY); W = null; route(); }
+        var t = prompt('Really delete the wallet from this browser? Without a backup the balance is lost.\nType DELETE to confirm:');
+        if (t === 'DELETE') { localStorage.removeItem(WKEY); W = null; route(); }
       };
       $('sForm').addEventListener('submit', function (e) { e.preventDefault(); walletSend(ci); });
       if ($('tForm')) $('tForm').addEventListener('submit', function (e) { e.preventDefault(); walletTokenSend(ci); });
@@ -507,19 +747,19 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     touch();
     var to = $('sTo').value.trim(), amt = parseRjc($('sAmt').value), fee = parseRjc($('sFee').value), m = $('sMsg'), b = $('sBtn');
     m.className = 'err'; m.textContent = '';
-    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Ungültige Empfänger-Adresse (RJ + 64 Hex-Zeichen).'; return; }
-    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'An die eigene Adresse senden geht nicht.'; return; }
-    if (amt === null || amt <= 0n) { m.textContent = 'Ungültiger Betrag (höchstens 8 Nachkommastellen).'; return; }
-    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Gebühr zu niedrig – mindestens ' + rjv(ci.minFee) + ' RJC.'; return; }
-    if (!confirm('Senden bestätigen\n\nAn: ' + to + '\nBetrag: ' + rjv(amt) + ' RJC\nGebühr: ' + rjv(fee) + ' RJC\n\nEine Überweisung kann nicht rückgängig gemacht werden.')) return;
-    b.disabled = true; m.textContent = 'Signiere…';
+    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
+    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
+    if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most 8 decimals).'; return; }
+    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Fee too low – at least ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (!confirm('Confirm transfer\n\nTo: ' + to + '\nAmount: ' + rjv(amt) + ' RJC\nFee: ' + rjv(fee) + ' RJC\n\nA transfer cannot be reversed.')) return;
+    b.disabled = true; m.textContent = 'Signing…';
     rpc('getNonce', { address: W.address }).then(function (nv) {
       var t = { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: amt.toString(), fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000) };
       var sig = RJPQ.sign(txSignable(t), W.sk);
       t.signature = hex(sig); t.public_key = hex(W.pk);
       return rpc('sendRawTransaction', { tx: t });
     }).then(function (r) {
-      m.className = 'err ok'; m.innerHTML = '✅ Gesendet – wird im nächsten Block bestätigt. Tx: ' + txLink(r.txHash);
+      m.className = 'err ok'; m.innerHTML = '✓ Sent – confirmed in the next block. Tx: ' + txLink(r.txHash);
       $('sAmt').value = ''; b.disabled = false;
       setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
     }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
@@ -530,14 +770,14 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var opt = $('tSym').selectedOptions[0], sym = opt.value, dec = Number(opt.dataset.dec);
     var to = $('tTo').value.trim(), amt = parseTok($('tAmt').value, dec), fee = parseRjc($('tFee').value), m = $('tMsg'), b = $('tBtn');
     m.className = 'err'; m.textContent = '';
-    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Ungültige Empfänger-Adresse (RJ + 64 Hex-Zeichen).'; return; }
-    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'An die eigene Adresse senden geht nicht.'; return; }
-    if (amt === null || amt <= 0n) { m.textContent = 'Ungültige Menge (höchstens ' + dec + ' Nachkommastellen).'; return; }
-    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Gebühr zu niedrig – mindestens ' + rjv(ci.minFee) + ' RJC.'; return; }
-    if (!confirm('Token senden bestätigen\n\nAn: ' + to + '\nMenge: ' + tokv(amt, dec) + ' ' + sym + '\nGebühr: ' + rjv(fee) + ' RJC\n\nKann nicht rückgängig gemacht werden.')) return;
-    b.disabled = true; m.textContent = 'Signiere…';
+    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
+    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
+    if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most ' + dec + ' decimals).'; return; }
+    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Fee too low – at least ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (!confirm('Confirm token transfer\n\nTo: ' + to + '\nAmount: ' + tokv(amt, dec) + ' ' + sym + '\nFee: ' + rjv(fee) + ' RJC\n\nThis cannot be reversed.')) return;
+    b.disabled = true; m.textContent = 'Signing…';
     sendToken(ci, to, { type: 'token_transfer', symbol: sym, amount: amt.toString() }, fee).then(function (r) {
-      m.className = 'err ok'; m.innerHTML = '✅ Gesendet – wird im nächsten Block bestätigt. Tx: ' + txLink(r.txHash);
+      m.className = 'err ok'; m.innerHTML = '✓ Sent – confirmed in the next block. Tx: ' + txLink(r.txHash);
       $('tAmt').value = ''; b.disabled = false;
       setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
     }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
@@ -547,39 +787,39 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var sym = $('kSym').value.trim().toUpperCase(), name = $('kName').value.trim(), dec = Number($('kDec').value), mint = $('kMint').checked;
     var m = $('kMsg'), b = $('kBtn'), fee = units(ci.tokenCreateFee);
     m.className = 'err'; m.textContent = '';
-    if (!/^[A-Z][A-Z0-9]{1,9}$/.test(sym) || sym === 'RJC') { m.textContent = 'Symbol: 2–10 Zeichen A–Z/0–9, beginnt mit Buchstabe, nicht RJC.'; return; }
-    if (!name || name.length > 40) { m.textContent = 'Name: 1–40 Zeichen.'; return; }
-    if (!(dec >= 0 && dec <= 18 && Math.floor(dec) === dec)) { m.textContent = 'Nachkommastellen: 0–18.'; return; }
+    if (!/^[A-Z][A-Z0-9]{1,9}$/.test(sym) || sym === 'RJC') { m.textContent = 'Symbol: 2–10 characters A–Z/0–9, starting with a letter, not RJC.'; return; }
+    if (!name || name.length > 40) { m.textContent = 'Name: 1–40 characters.'; return; }
+    if (!(dec >= 0 && dec <= 18 && Math.floor(dec) === dec)) { m.textContent = 'Decimals: 0–18.'; return; }
     var sup = parseTok($('kSup').value || '0', dec);
-    if (sup === null) { m.textContent = 'Ungültige Anfangsmenge (höchstens ' + dec + ' Nachkommastellen).'; return; }
-    if (sup === 0n && !mint) { m.textContent = 'Ohne Anfangsmenge muss der Token nachprägbar sein.'; return; }
-    if (!confirm('Token anlegen\n\n' + sym + ' – ' + name + '\nMenge: ' + tokv(sup, dec) + (mint ? ' (nachprägbar)' : ' (fest)') + '\nGebühr: ' + rjv(fee) + ' RJC')) return;
-    b.disabled = true; m.textContent = 'Signiere…';
+    if (sup === null) { m.textContent = 'Invalid initial supply (at most ' + dec + ' decimals).'; return; }
+    if (sup === 0n && !mint) { m.textContent = 'Without an initial supply the token must be mintable.'; return; }
+    if (!confirm('Create token\n\n' + sym + ' – ' + name + '\nSupply: ' + tokv(sup, dec) + (mint ? ' (mintable)' : ' (fixed)') + '\nFee: ' + rjv(fee) + ' RJC')) return;
+    b.disabled = true; m.textContent = 'Signing…';
     sendToken(ci, W.address, { type: 'token_create', symbol: sym, name: name, decimals: dec, supply: sup.toString(), mintable: mint }, fee).then(function (r) {
-      m.className = 'err ok'; m.innerHTML = '✅ ' + esc(sym) + ' wird im nächsten Block angelegt. Tx: ' + txLink(r.txHash);
+      m.className = 'err ok'; m.innerHTML = '✓ ' + esc(sym) + ' will be created in the next block. Tx: ' + txLink(r.txHash);
       b.disabled = false; setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
     }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
   }
 
   function walletSetup() {
-    view.innerHTML = '<div class="grid2"><div class="card"><h2>✨ Neue Wallet anlegen</h2>' +
-      '<p class="small dim" style="margin-bottom:10px">Der Schlüssel entsteht in deinem Browser und wird mit deinem Passwort verschlüsselt gespeichert. Niemand – auch nicht der Node – kann ihn sehen oder wiederherstellen.</p>' +
-      '<form id="cForm" style="display:grid;gap:8px">' + pwField('cPw', 'Passwort (mind. 10 Zeichen)', 'new-password') + pwField('cPw2', 'Passwort wiederholen', 'new-password') +
-      '<button class="btn" id="cBtn" type="submit">Wallet erzeugen</button><div class="err" id="cMsg"></div></form></div>' +
-      '<div class="card"><h2>📥 Wallet importieren</h2><p class="small dim" style="margin-bottom:10px">Eine Sicherung aus diesem Explorer oder eine <span class="mono">wallet.json</span> von rj-cli.</p>' +
-      '<form id="iForm" style="display:grid;gap:8px"><input type="file" id="iFile" accept=".json,application/json" class="small">' + pwField('iPw', 'Passwort (der Sicherung bzw. neues)', 'current-password') +
-      '<button class="btn" type="submit">Importieren</button><div class="err" id="iMsg"></div></form></div></div>';
+    view.innerHTML = '<div class="page-h"><h1>Wallet</h1><span class="chip cyan">keys stay in your browser</span></div><div class="grid2">' +
+      card('Create new wallet', '✦', '<p class="small dim" style="margin-bottom:12px">The key is generated in your browser and stored encrypted with your password. Nobody – not even the node – can see or recover it.</p>' +
+      '<form id="cForm" class="form">' + pwField('cPw', 'Password (min. 10 characters)', 'new-password') + pwField('cPw2', 'Repeat password', 'new-password') +
+      '<button class="btn go" id="cBtn" type="submit">Create wallet</button><div class="err" id="cMsg"></div></form>') +
+      card('Import wallet', '⇩', '<p class="small dim" style="margin-bottom:12px">A backup from this explorer or a <span class="mono">wallet.json</span> from rj-cli.</p>' +
+      '<form id="iForm" class="form"><input type="file" id="iFile" accept=".json,application/json" class="small">' + pwField('iPw', 'Password (of the backup, or a new one)', 'current-password') +
+      '<button class="btn" type="submit">Import</button><div class="err" id="iMsg"></div></form>') + '</div>';
     $('cForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var pw = $('cPw').value, m = $('cMsg');
-      if (pw.length < 10) { m.textContent = 'Passwort zu kurz (mind. 10 Zeichen).'; return; }
-      if (pw !== $('cPw2').value) { m.textContent = 'Passwörter stimmen nicht überein.'; return; }
-      $('cBtn').disabled = true; m.className = 'err ok'; m.textContent = 'Erzeuge Schlüssel…';
+      if (pw.length < 10) { m.textContent = 'Password too short (min. 10 characters).'; return; }
+      if (pw !== $('cPw2').value) { m.textContent = 'Passwords do not match.'; return; }
+      $('cBtn').disabled = true; m.className = 'err ok'; m.textContent = 'Generating key…';
       var seed = crypto.getRandomValues(new Uint8Array(32)), kp = RJPQ.keygen(seed);
       addrOf(kp.publicKey).then(function (addr) {
         return seal(seed, pw, 'seed', kp.publicKey, addr).then(function (o) {
           wSave(o); W = { pk: kp.publicKey, sk: kp.secretKey, seed: seed, address: addr };
-          download('rj-wallet-' + addr.slice(2, 10) + '-sicherung.json', o);
+          download('rj-wallet-' + addr.slice(2, 10) + '-backup.json', o);
           route();
         });
       }).catch(function (e2) { m.className = 'err'; m.textContent = e2.message; $('cBtn').disabled = false; });
@@ -588,35 +828,35 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       e.preventDefault();
       var f = $('iFile').files[0], pw = $('iPw').value, m = $('iMsg');
       m.className = 'err'; m.textContent = '';
-      if (!f) { m.textContent = 'Bitte eine Datei wählen.'; return; }
-      if (pw.length < 10) { m.textContent = 'Passwort zu kurz (mind. 10 Zeichen).'; return; }
+      if (!f) { m.textContent = 'Please choose a file.'; return; }
+      if (pw.length < 10) { m.textContent = 'Password too short (min. 10 characters).'; return; }
       f.text().then(function (txt) {
         var j = JSON.parse(txt);
         if (j.app === 'rj-chain-wallet' && j.ct) {
-          return open_(j, pw).then(function (w) { return addrOf(w.pk).then(function (a) { if (a !== j.address) throw new Error('Sicherung beschädigt'); wSave(j); W = w; }); });
+          return open_(j, pw).then(function (w) { return addrOf(w.pk).then(function (a) { if (a !== j.address) throw new Error('Backup is damaged'); wSave(j); W = w; }); });
         }
         if (j.public_key && j.secret_key) {
           var pk = unhex(j.public_key), sk = unhex(j.secret_key);
           if (pk.length === 1312 && sk.length === 32) {
-            // neues rj-cli-Format: 32-Byte-Seed
+            // current rj-cli format: 32-byte seed
             var ks = RJPQ.keygen(sk);
-            if (hex(ks.publicKey) !== hex(pk)) throw new Error('Schlüssel passen nicht zusammen');
+            if (hex(ks.publicKey) !== hex(pk)) throw new Error('Keys do not match');
             return addrOf(pk).then(function (a) { return seal(sk, pw, 'seed', pk, a).then(function (o) { wSave(o); W = { pk: pk, sk: ks.secretKey, seed: sk, address: a }; }); });
           }
-          if (pk.length !== 1312 || sk.length !== 2560) throw new Error('Keine gültige ML-DSA-44-Wallet');
+          if (pk.length !== 1312 || sk.length !== 2560) throw new Error('Not a valid ML-DSA-44 wallet');
           var probe = te.encode('rj-check');
-          if (!RJPQ.verify(RJPQ.sign(probe, sk), probe, pk)) throw new Error('Schlüssel passen nicht zusammen');
+          if (!RJPQ.verify(RJPQ.sign(probe, sk), probe, pk)) throw new Error('Keys do not match');
           return addrOf(pk).then(function (a) { return seal(sk, pw, 'sk', pk, a).then(function (o) { wSave(o); W = { pk: pk, sk: sk, address: a }; }); });
         }
-        throw new Error('Unbekanntes Dateiformat');
-      }).then(function () { route(); }).catch(function (e2) { m.textContent = e2.message || 'Import fehlgeschlagen'; });
+        throw new Error('Unknown file format');
+      }).then(function () { route(); }).catch(function (e2) { m.textContent = e2.message || 'Import failed'; });
     });
   }
 
   function walletUnlock(o) {
-    view.innerHTML = '<div class="card" style="max-width:520px;margin:0 auto"><h2>🔒 Wallet entsperren</h2><div class="mono small dim" style="margin-bottom:10px">' + esc(o.address) + '</div>' +
-      '<form id="uForm" style="display:grid;gap:8px">' + pwField('uPw', 'Passwort', 'current-password') + '<button class="btn" id="uBtn" type="submit">Entsperren</button><div class="err" id="uMsg"></div></form>' +
-      '<p class="small dim" style="margin-top:10px">Nach 15 Minuten ohne Aktivität wird die Wallet automatisch gesperrt.</p></div>';
+    view.innerHTML = '<div style="max-width:560px;margin:0 auto">' + card('Unlock wallet', '🔒', '<div class="mono small dim" style="margin-bottom:12px">' + esc(o.address) + '</div>' +
+      '<form id="uForm" class="form">' + pwField('uPw', 'Password', 'current-password') + '<button class="btn" id="uBtn" type="submit">Unlock</button><div class="err" id="uMsg"></div></form>' +
+      '<p class="small dim" style="margin-top:12px">The wallet locks automatically after 15 minutes of inactivity.</p>') + '</div>';
     $('uPw').focus();
     $('uForm').addEventListener('submit', function (e) {
       e.preventDefault();
@@ -625,43 +865,51 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     });
   }
 
-  // ---------- Über ----------
+  // ---------- About ----------
   function about() {
     rpc('getChainInfo').then(function (i) {
       return rpc('verifyChain').then(function (v) { return [i, v]; });
     }).then(function (r) {
       var i = r[0], v = r[1];
-      view.innerHTML = '<div class="card"><h2>ℹ️ Über RJ Chain</h2><dl class="kv">' +
-        '<dt>Netz</dt><dd>' + esc(i.chainId) + '</dd>' +
-        '<dt>Münze</dt><dd>RJC</dd>' +
-        '<dt>Genesis-Hash</dt><dd class="mono">' + esc(i.genesisHash) + '</dd>' +
-        '<dt>Konsens</dt><dd>Proof of Authority – Blöcke erzeugen nur freigegebene Validatoren</dd>' +
-        '<dt>Validatoren</dt><dd>' + i.authorities.map(aLink).join('<br>') + '</dd>' +
-        '<dt>Signaturen</dt><dd>ML-DSA-44 (NIST-Standard FIPS 204, Post-Quanten)</dd>' +
+      view.innerHTML = '<div class="page-h"><h1>About RJ Chain</h1><span class="chip cyan">' + esc(i.chainId) + '</span></div>' +
+        card('Network', 'ℹ', '<dl class="kv">' +
+        '<dt>Network</dt><dd>' + esc(i.chainId) + '</dd>' +
+        '<dt>Coin</dt><dd>RJC · 8 decimals</dd>' +
+        '<dt>Genesis hash</dt><dd class="mono">' + esc(i.genesisHash) + '</dd>' +
+        '<dt>Consensus</dt><dd>Proof of Authority – only approved validators produce blocks, taking turns every ' + i.blockTime + ' s</dd>' +
+        '<dt>Validators</dt><dd>' + i.authorities.map(function (a, k) { return '<span style="color:' + VCOL[k % VCOL.length] + '">V' + (k + 1) + '</span> ' + aLink(a); }).join('<br>') + '</dd>' +
+        '<dt>Signatures</dt><dd>ML-DSA-44 (NIST standard FIPS 204, post-quantum)</dd>' +
         '<dt>Hash</dt><dd>SHA-512</dd>' +
-        '<dt>Kettenprüfung</dt><dd>' + (v.valid ? '<span class="ok">✅ gültig – ' + fmt(v.verifiedHeight) + ' Blöcke geprüft</span>' : '<span class="out">❌ ' + esc(v.error) + '</span>') + '</dd>' +
+        '<dt>Tokens</dt><dd>' + fmt(i.tokens || 0) + ' · creation fee ' + rjv(i.tokenCreateFee) + ' RJC</dd>' +
+        '<dt>Chain check</dt><dd>' + (v.valid ? '<span class="ok">✓ valid – ' + fmt(v.verifiedHeight) + ' blocks verified</span>' : '<span class="out">✕ ' + esc(v.error) + '</span>') + '</dd>' +
         '<dt>Version</dt><dd>' + esc(i.version) + '</dd>' +
-        '</dl><div class="notice"><b>Testnetz:</b> Dieses Netz läuft lokal auf einem Rechner mit einem Validator. Test-RJC haben keinen Wert. Für ein echtes Netz kommen noch mehrere unabhängige Validatoren, eine Sicherheitsprüfung und die rechtlichen Schritte (MiCA-Whitepaper) dazu.</div></div>';
+        '</dl><div class="notice"><b>Test network:</b> run by a small set of validators. Test RJC have no value. A production network still needs more independent validators, a security audit and the legal steps (MiCA white paper).</div>');
     }).catch(fail);
   }
 
-  // ---------- Suche & Routing ----------
+  // ---------- Search & routing ----------
   $('searchForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var q = $('q').value.trim(), err = $('searchErr');
     err.textContent = '';
     if (!q) return;
     if (/^RJ[0-9a-fA-F]{64}$/.test(q)) location.hash = '#/address/' + q;
-    else if (/^\d+$/.test(q)) location.hash = '#/block/' + q;
+    else if (/^#?\d+$/.test(q)) location.hash = '#/block/' + q.replace('#', '');
     else if (/^(0x)?[0-9a-fA-F]{64,128}$/.test(q)) location.hash = '#/tx/' + q.replace(/^0x/, '');
-    else err.textContent = 'Nicht erkannt. Erwartet: Adresse (RJ + 64 Hex), Blockhöhe oder Hash.';
+    else if (/^[A-Za-z][A-Za-z0-9]{1,9}$/.test(q)) location.hash = '#/token/' + q.toUpperCase();
+    else err.textContent = 'Not recognised. Expected: address (RJ + 64 hex), block height, hash or token symbol.';
   });
 
   function route() {
     clearTimeout(timer); timer = null;
     var parts = (location.hash || '#/').slice(2).split('/');
     var p = parts[0], arg = decodeURIComponent(parts.slice(1).join('/'));
-    if (p === '' || p === 'home') { if (!view.firstChild || view.dataset.p !== 'home') loading(); view.dataset.p = 'home'; home(); timer = setTimeout(route, 5000); return; }
+    var navKey = p === '' || p === 'home' || p === 'block' || p === 'tx' || p === 'record' || p === 'address' ? 'home' : p === 'token' ? 'tokens' : p;
+    Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.dataset.p === navKey); if (a.dataset.p === navKey) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    if (p === '' || p === 'home') {
+      if (view.dataset.p !== 'home' || !$('orb')) loading();
+      view.dataset.p = 'home'; home(); timer = setTimeout(route, 5000); return;
+    }
     view.dataset.p = p; loading();
     if (p === 'block') block(arg);
     else if (p === 'tx') tx(arg);
@@ -672,7 +920,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     else if (p === 'tokens') tokens();
     else if (p === 'token') token(arg);
     else if (p === 'about') about();
-    else home();
+    else { view.dataset.p = 'home'; home(); }
     window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);

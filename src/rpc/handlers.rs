@@ -295,7 +295,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     j["topHolders"] = json!(top);
                     RpcResponse::success(id, j)
                 }
-                None => RpcResponse::error(id, INVALID_PARAMS, format!("Unbekannter Token {}", sym)),
+                None => RpcResponse::error(id, INVALID_PARAMS, format!("Unknown token {}", sym)),
             }
         }
         "getTokenBalances" => match parse_address(param(p, "address", 0)) {
@@ -307,20 +307,34 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 }).collect();
                 RpcResponse::success(id, json!({ "tokens": v }))
             }
-            None => RpcResponse::error(id, INVALID_PARAMS, "Ungültige Adresse (erwartet RJ + 64 Hex-Zeichen)"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (expected RJ + 64 hex characters)"),
         },
         "faucet" => match parse_address(param(p, "address", 0)) {
             Some(a) => match n.faucet_claim(a, chrono::Utc::now().timestamp()) {
                 Ok(h) => RpcResponse::success(id, json!({ "txHash": h.to_hex(), "status": "pending" })),
                 Err(e) => RpcResponse::error(id, REJECTED, e.to_string()),
             },
-            None => RpcResponse::error(id, INVALID_PARAMS, "Ungültige Adresse (erwartet RJ + 64 Hex-Zeichen)"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (expected RJ + 64 hex characters)"),
         },
         "getMempool" => RpcResponse::success(id, json!({ "transactions": n.mempool_txs.len(), "records": n.mempool_records.len() })),
-        "verifyChain" => match n.chain.verify_all() {
-            Ok(h) => RpcResponse::success(id, json!({ "valid": true, "verifiedHeight": h, "headHash": n.chain.latest_block().hash.to_hex() })),
-            Err(e) => RpcResponse::success(id, json!({ "valid": false, "error": e.to_string() })),
-        },
+        "verifyChain" => {
+            // A full replay is expensive and runs under the node lock: compute it at most once per head
+            // block, otherwise any client could keep the node busy by calling this repeatedly (DoS).
+            static VERIFY_CACHE: Mutex<Option<(String, Value)>> = Mutex::new(None);
+            let head = n.chain.latest_block().hash.to_hex();
+            let mut c = VERIFY_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((h, v)) = c.as_ref() {
+                if *h == head {
+                    return RpcResponse::success(id, v.clone());
+                }
+            }
+            let v = match n.chain.verify_all() {
+                Ok(h) => json!({ "valid": true, "verifiedHeight": h, "headHash": head }),
+                Err(e) => json!({ "valid": false, "error": e.to_string() }),
+            };
+            *c = Some((head, v.clone()));
+            RpcResponse::success(id, v)
+        }
         "sendRawTransaction" => {
             let tx: Option<Transaction> = param(p, "tx", 0).and_then(|v| serde_json::from_value(v.clone()).ok());
             match tx {

@@ -188,9 +188,12 @@ impl Blockchain {
                 if have < *amount {
                     return bad(format!("Insufficient {} balance", symbol));
                 }
+                // debit first, then read the recipient: stays correct even if from == to ever got through
                 let kt = (symbol.clone(), tx.to);
-                let to_have = Self::add(*l.token_balances.get(&kt).unwrap_or(&0), *amount)?;
+                let to_old = *l.token_balances.get(&kt).unwrap_or(&0);
+                Self::add(if kt == kf { have - amount } else { to_old }, *amount)?;
                 l.token_balances.insert(kf, have - amount);
+                let to_have = Self::add(*l.token_balances.get(&kt).unwrap_or(&0), *amount)?;
                 l.token_balances.insert(kt, to_have);
             }
             TxAction::TokenMint { symbol, amount } => {
@@ -263,8 +266,10 @@ impl Blockchain {
         if block.transactions.len() > MAX_TXS_PER_BLOCK || block.records.len() > MAX_RECORDS_PER_BLOCK {
             return Err(RJError::InvalidBlock("Too many entries in block".into()));
         }
-        block.validate_structure()?;
+        // validator signature first (one check) – forged blocks are rejected before the
+        // many transaction signatures inside are verified
         consensus::verify_block(&block, &self.genesis)?;
+        block.validate_structure()?;
 
         // Records: Schreibrecht und keine Duplikate (auch nicht innerhalb des Blocks)
         let mut seen_rec = std::collections::HashSet::new();

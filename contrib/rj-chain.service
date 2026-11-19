@@ -1,4 +1,4 @@
-# systemd-Unit für eine Beobachter-Node. Anpassen: User, Pfade, Peers.
+# systemd unit for an observer node. Adjust: user, paths, peers.
 # sudo cp contrib/rj-chain.service /etc/systemd/system/ && sudo systemctl enable --now rj-chain
 [Unit]
 Description=RJ Chain Node (rj-testnet-2)

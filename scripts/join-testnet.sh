@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Baut rj-chain und startet eine Beobachter-Node für rj-testnet-2.
-# Nutzung: scripts/join-testnet.sh [DATENORDNER] [PEER-URL ...]
+# Builds rj-chain and starts an observer node for rj-testnet-2.
+# Usage: scripts/join-testnet.sh [DATA_DIR] [PEER_URL ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NET=networks/rj-testnet-2
@@ -14,5 +14,5 @@ PEERS=("$@")
 if [ ${#PEERS[@]} -eq 0 ]; then mapfile -t PEERS < <(grep -v '^#' "$NET/peers.txt" | grep -v '^\s*$' || true); fi
 ARGS=()
 for p in "${PEERS[@]}"; do ARGS+=(--peer "$p"); done
-[ ${#ARGS[@]} -eq 0 ] && echo "⚠️  Keine Peers angegeben – Node läuft, synchronisiert aber nicht." >&2
+[ ${#ARGS[@]} -eq 0 ] && echo "⚠️  No peers given – the node runs but will not sync." >&2
 exec "$BIN" --data "$DATA" run "${ARGS[@]}"

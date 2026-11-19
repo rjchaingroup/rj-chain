@@ -39,12 +39,12 @@ impl Peers {
         let body = json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": 1 });
         let mut resp = self.client.post(peer).json(&body).send().await.map_err(|e| e.to_string())?;
         if resp.content_length().map_or(false, |n| n as usize > MAX_RESPONSE_BYTES) {
-            return Err("Antwort zu groß".into());
+            return Err("Response too large".into());
         }
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
             if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err("Antwort zu groß".into());
+                return Err("Response too large".into());
             }
             buf.extend_from_slice(&chunk);
         }
@@ -78,7 +78,7 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     if info["genesisHash"].as_str() != Some(genesis_hash.as_str()) {
         return Err("anderes Netz (Genesis-Hash weicht ab)".into());
     }
-    let peer_h = info["height"].as_u64().ok_or("Höhe fehlt")?;
+    let peer_h = info["height"].as_u64().ok_or("height missing")?;
     if peer_h < my_h {
         // Peer ist zurück (z. B. kann er uns hinter NAT nicht erreichen) → unsere Blöcke hinschicken
         return push_to(node, peers, peer, peer_h).await;
@@ -96,10 +96,10 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
             if b.height != n.chain.height() + 1 {
                 break;
             }
-            n.apply_remote_block(b).map_err(|e| format!("Block abgelehnt: {}", e))?;
+            n.apply_remote_block(b).map_err(|e| format!("Block rejected: {}", e))?;
             added += 1;
         }
-        return Ok(Some(format!("⇣ {} Block/Blöcke von {} übernommen (Höhe {})", added, peer, n.chain.height())));
+        return Ok(Some(format!("⇣ {} block(s) adopted from {} (height {})", added, peer, n.chain.height())));
     }
 
     // Fork: gemeinsamen Vorgänger suchen
@@ -112,7 +112,7 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
             break;
         }
         if anc == 0 || anc <= floor {
-            return Err("Fork zu tief – wird nicht übernommen".into());
+            return Err("Fork too deep – not adopted".into());
         }
         anc -= 1;
     }
@@ -126,7 +126,7 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
         from += page.len() as u64;
         theirs.extend(page);
         if theirs.len() > MAX_FORK_DOWNLOAD {
-            return Err("Fork zu lang – wird nicht übernommen".into());
+            return Err("Fork too long – not adopted".into());
         }
     }
     let (genesis, mut base) = {
@@ -135,13 +135,13 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     };
     base.extend(theirs);
     // Prüfung außerhalb der Sperre (kann bei langen Ketten dauern)
-    let candidate = tokio::task::spawn_blocking(move || Blockchain::replay(genesis, base)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Fork-Kette ungültig: {}", e))?;
+    let candidate = tokio::task::spawn_blocking(move || Blockchain::replay(genesis, base)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
     if candidate.height() <= n.chain.height() {
         return Ok(None);
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
-    Ok(Some(format!("⑂ Fork aufgelöst: {} Block/Blöcke ersetzt, neue Höhe {} (von {})", dropped, n.chain.height(), peer)))
+    Ok(Some(format!("⑂ Fork resolved: {} block(s) replaced, new height {} (from {})", dropped, n.chain.height(), peer)))
 }
 
 /// Schickt einem Peer, der hinter uns liegt, die fehlenden Blöcke (ab dem gemeinsamen Vorgänger).
@@ -157,7 +157,7 @@ async fn push_to(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, peer_h: u64
             break;
         }
         if anc == 0 || anc <= floor {
-            return Err("Peer liegt auf einem zu tiefen Fork".into());
+            return Err("Peer is on a fork that is too deep".into());
         }
         anc -= 1;
     }
@@ -190,7 +190,7 @@ async fn push_to(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, peer_h: u64
         from += n_batch;
         sent += n_batch as usize;
     }
-    Ok(if sent > 0 { Some(format!("⇡ {} Block/Blöcke an {} geschickt", sent, peer)) } else { None })
+    Ok(if sent > 0 { Some(format!("⇡ {} block(s) sent to {}", sent, peer)) } else { None })
 }
 
 /// Blöcke annehmen, die uns ein Peer schickt (submitBlocks). Prüft alles selbst:
@@ -198,25 +198,25 @@ async fn push_to(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, peer_h: u64
 /// - zweigt er früher ab → nur übernehmen, wenn die neue Kette gültig UND länger ist
 pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result<Value, String> {
     if blocks.is_empty() || blocks.len() > PUSH_MAX_BLOCKS {
-        return Err(format!("1 bis {} Blöcke erwartet", PUSH_MAX_BLOCKS));
+        return Err(format!("expected 1 to {} blocks", PUSH_MAX_BLOCKS));
     }
     blocks.sort_by_key(|b| b.height);
     if blocks.windows(2).any(|w| w[1].height != w[0].height + 1 || w[1].previous_hash != w[0].hash) {
-        return Err("Blöcke sind nicht lückenlos".into());
+        return Err("Blocks are not contiguous".into());
     }
     let first_h = blocks[0].height;
     if first_h == 0 {
-        return Err("Genesis kann nicht ersetzt werden".into());
+        return Err("Genesis cannot be replaced".into());
     }
     let anc = first_h - 1;
     let (genesis, base, my_h) = {
         let n = lock(node);
         let my_h = n.chain.height();
         if anc > my_h {
-            return Err(format!("Lücke: dieser Node hat Höhe {}", my_h));
+            return Err(format!("Gap: this node is at height {}", my_h));
         }
         if n.chain.blocks[anc as usize].hash != blocks[0].previous_hash {
-            return Err(format!("unbekannter Vorgänger bei Höhe {}", anc));
+            return Err(format!("unknown parent at height {}", anc));
         }
         let last_h = blocks.last().map(|b| b.height).unwrap_or(0);
         if last_h <= my_h {
@@ -228,29 +228,44 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
             let mut n = n;
             let mut added = 0;
             for b in blocks {
-                n.apply_remote_block(b).map_err(|e| format!("Block abgelehnt: {}", e))?;
+                n.apply_remote_block(b).map_err(|e| format!("Block rejected: {}", e))?;
                 added += 1;
             }
             let h = n.chain.height();
-            println!("⇣ {} Block/Blöcke per Push übernommen (Höhe {})", added, h);
+            println!("⇣ {} block(s) adopted via push (height {})", added, h);
             return Ok(json!({ "accepted": added, "height": h }));
         }
         if my_h - anc > MAX_REORG {
-            return Err("Fork zu tief – wird nicht übernommen".into());
+            return Err("Fork too deep – not adopted".into());
+        }
+        // Cheap checks before the expensive full replay: every pushed block must be signed by the
+        // validator that owns its slot. Without this, forged blocks would cost a full chain replay each (DoS).
+        let now = chrono::Utc::now().timestamp();
+        for b in &blocks {
+            if n.chain.genesis.producer_for(b.timestamp).0 != b.producer {
+                return Err(format!("Block {} rejected: not this validator's slot", b.height));
+            }
+            if b.timestamp > now + crate::blockchain::chain::MAX_FUTURE_DRIFT {
+                return Err(format!("Block {} rejected: timestamp too far in the future", b.height));
+            }
+            if b.hash != b.calculate_hash() {
+                return Err(format!("Block {} rejected: invalid hash", b.height));
+            }
+            crate::consensus::verify_block(b, &n.chain.genesis).map_err(|e| format!("Block {} rejected: {}", b.height, e))?;
         }
         (n.chain.genesis.clone(), n.chain.blocks[1..=anc as usize].to_vec(), my_h)
     };
     // Fork: komplette Kandidaten-Kette prüfen (ohne Sperre)
     let mut all = base;
     all.extend(blocks);
-    let candidate = Blockchain::replay(genesis, all).map_err(|e| format!("Fork-Kette ungültig: {}", e))?;
+    let candidate = Blockchain::replay(genesis, all).map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
     if candidate.height() <= n.chain.height() {
         return Ok(json!({ "accepted": 0, "height": n.chain.height() }));
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
     let h = n.chain.height();
-    println!("⑂ Fork per Push aufgelöst: {} Block/Blöcke ersetzt, neue Höhe {} (vorher {})", dropped, h, my_h);
+    println!("⑂ Fork resolved via push: {} block(s) replaced, new height {} (before {})", dropped, h, my_h);
     Ok(json!({ "accepted": h - anc, "height": h }))
 }
 
@@ -278,7 +293,7 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
                     Ok(Some(msg)) => println!("{}", msg),
                     Ok(None) => {
                         if last_err.remove(peer).is_some() {
-                            println!("🔗 Peer {} wieder erreichbar", peer);
+                            println!("🔗 Peer {} reachable again", peer);
                         }
                     }
                     Err(e) => {

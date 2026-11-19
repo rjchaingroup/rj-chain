@@ -56,7 +56,7 @@ fn expanded(secret: &[u8]) -> Result<ExpandedSigningKey<MlDsa44>> {
 impl KeyPair {
     /// Neues Schlüsselpaar; der geheime Schlüssel ist ein 32-Byte-Seed
     pub fn generate() -> Self {
-        let seed = random32().expect("Zufallsquelle nicht verfügbar");
+        let seed = random32().expect("random source not available");
         let sk = SigningKey::<MlDsa44>::from_seed(&seed_from(&seed));
         KeyPair { public_key: sk.verifying_key().encode().to_vec(), secret_key: seed.to_vec() }
     }

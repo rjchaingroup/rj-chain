@@ -1,2 +1,1 @@
-# rj-testnet-1 wurde am 19.11.2026 durch rj-testnet-2 (mit Tokens) ersetzt und ist abgeschaltet.
 # rj-testnet-1 was replaced by rj-testnet-2 (with tokens) on 2026-11-19 and is shut down.

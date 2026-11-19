@@ -13,7 +13,7 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(name = "rj-chain", version, about = "RJ Chain Node (Proof of Authority, ML-DSA-44)")]
 struct Cli {
-    /// Datenordner (genesis.json, node_key.json, blocks.jsonl)
+    /// Data folder (genesis.json, node_key.json, blocks.jsonl)
     #[arg(long, global = true, default_value = "./data", env = "RJ_CHAIN_DATA")]
     data: PathBuf,
     #[command(subcommand)]
@@ -24,33 +24,33 @@ struct Cli {
 struct GenesisArgs {
     #[arg(long, default_value = "rj-chain-main")]
     chain_id: String,
-    /// Startguthaben in RJC, z. B. --alloc RJabc…:1000000 (mehrfach möglich)
+    /// Initial balance in RJC, e.g. --alloc RJabc…:1000000 (repeatable)
     #[arg(long)]
     alloc: Vec<String>,
-    /// Wallet-Datei, deren Schlüssel zusätzlich Records schreiben darf (mehrfach möglich)
+    /// Wallet file whose key may also write records (repeatable)
     #[arg(long)]
     writer_wallet: Vec<PathBuf>,
     #[arg(long, default_value = "RJ Chain Genesis – quantum resistant records")]
     message: String,
-    /// Sekunden pro Slot (jeder Slot gehört reihum einem Validator)
+    /// Seconds per slot (validators take turns, one slot each)
     #[arg(long, default_value_t = 5)]
     block_time: u64,
-    /// Mindestgebühr pro Transaktion in RJC
+    /// Minimum fee per transaction in RJC
     #[arg(long, default_value = "0.00001")]
     min_fee: String,
-    /// Mindestgebühr für das Anlegen eines Tokens in RJC
+    /// Minimum fee for creating a token in RJC
     #[arg(long, default_value = "100")]
     token_create_fee: String,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Neue Kette mit einem Validator anlegen (dieser Node)
+    /// Create a new chain with one validator (this node)
     Init {
         #[command(flatten)]
         g: GenesisArgs,
     },
-    /// Testnetz mit mehreren Validatoren anlegen: OUT/node1 … OUT/nodeN, gleiche Genesis, je eigener Schlüssel
+    /// Create a test network with several validators: OUT/node1 … OUT/nodeN, same genesis, own key each
     Testnet {
         #[arg(long, default_value_t = 3)]
         nodes: usize,
@@ -59,33 +59,33 @@ enum Cmd {
         #[command(flatten)]
         g: GenesisArgs,
     },
-    /// Bestehendem Netz als Beobachter-Node beitreten (prüft und speichert alle Blöcke, erzeugt keine)
+    /// Join an existing network as an observer node (verifies and stores all blocks, produces none)
     Join {
-        /// genesis.json des Netzes, z. B. networks/rj-testnet-2/genesis.json
+        /// genesis.json of the network, e.g. networks/rj-testnet-2/genesis.json
         #[arg(long)]
         genesis: PathBuf,
-        /// Erwarteter Genesis-Hash (Schutz vor falscher/manipulierter Datei)
+        /// Expected genesis hash (protects against a wrong or tampered file)
         #[arg(long)]
         expect_hash: Option<String>,
     },
-    /// Node starten
+    /// Start the node
     Run {
-        /// RPC + Explorer (Standard nur lokal erreichbar)
+        /// RPC + explorer (by default only reachable locally)
         #[arg(long, default_value = "127.0.0.1:8545", env = "RJ_CHAIN_RPC")]
         rpc: String,
-        /// Andere Nodes, z. B. --peer http://127.0.0.1:8546 (mehrfach möglich)
+        /// Other nodes, e.g. --peer http://127.0.0.1:8546 (repeatable)
         #[arg(long)]
         peer: Vec<String>,
-        /// Testnetz-Faucet: Wallet-Datei, aus der Test-RJC verschenkt werden
+        /// Testnet faucet: wallet file that hands out test RJC
         #[arg(long)]
         faucet_wallet: Option<PathBuf>,
-        /// RJC pro Faucet-Auszahlung
+        /// RJC per faucet payout
         #[arg(long, default_value = "1000")]
         faucet_amount: String,
     },
-    /// Gesamte gespeicherte Kette prüfen
+    /// Verify the whole stored chain
     Verify,
-    /// Infos zum Datenordner (Adresse des Nodes, Genesis-Hash)
+    /// Info about the data folder (node address, genesis hash)
     Info,
 }
 
@@ -128,9 +128,9 @@ fn main() {
 fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConfig, String> {
     let mut allocations = Vec::new();
     for a in &g.alloc {
-        let (addr, amount) = a.rsplit_once(':').ok_or_else(|| format!("--alloc erwartet ADRESSE:BETRAG, bekam {}", a))?;
-        let address = string_to_address(addr).ok_or_else(|| format!("ungültige Adresse in {}", a))?;
-        let amount = parse_rjc(amount).ok_or_else(|| format!("ungültiger Betrag in {}", a))?;
+        let (addr, amount) = a.rsplit_once(':').ok_or_else(|| format!("--alloc expects ADDRESS:AMOUNT, got {}", a))?;
+        let address = string_to_address(addr).ok_or_else(|| format!("invalid address in {}", a))?;
+        let amount = parse_rjc(amount).ok_or_else(|| format!("invalid amount in {}", a))?;
         allocations.push(Allocation { address, amount });
     }
     let mut record_writers = Vec::new();
@@ -139,11 +139,11 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
             .ok()
             .and_then(|s| serde_json::from_str::<WalletFile>(&s).ok())
             .and_then(|wf| hex::decode(wf.public_key).ok())
-            .ok_or_else(|| format!("Wallet {} nicht lesbar", w.display()))?;
+            .ok_or_else(|| format!("Wallet {} not readable", w.display()))?;
         record_writers.push(PubKey(pk));
     }
-    let min_fee = parse_rjc(&g.min_fee).ok_or("ungültige --min-fee")?;
-    let token_create_fee = parse_rjc(&g.token_create_fee).ok_or("ungültige --token-create-fee")?;
+    let min_fee = parse_rjc(&g.min_fee).ok_or("invalid --min-fee")?;
+    let token_create_fee = parse_rjc(&g.token_create_fee).ok_or("invalid --token-create-fee")?;
     if g.block_time == 0 {
         return Err("--block-time muss mindestens 1 sein".into());
     }
@@ -173,10 +173,10 @@ fn init(store: &Store, g: GenesisArgs) -> i32 {
     match store.init(&genesis, &key) {
         Ok(()) => {
             let chain = rj_chain::blockchain::Blockchain::from_genesis(genesis).expect("genesis");
-            println!("✅ Kette angelegt in {}", store.dir().display());
-            println!("   Node-/Validator-Adresse: {}", address_to_string(&public_key_to_address(&key.public_key)));
-            println!("   Genesis-Hash: {}", chain.blocks[0].hash.to_hex());
-            println!("   ⚠️  node_key.json sichern – ohne ihn kann niemand mehr Blöcke erzeugen.");
+            println!("✅ Chain created in {}", store.dir().display());
+            println!("   Node/validator address: {}", address_to_string(&public_key_to_address(&key.public_key)));
+            println!("   Genesis hash: {}", chain.blocks[0].hash.to_hex());
+            println!("   ⚠️  Back up node_key.json – without it nobody can produce blocks any more.");
             0
         }
         Err(e) => {
@@ -188,7 +188,7 @@ fn init(store: &Store, g: GenesisArgs) -> i32 {
 
 fn testnet(nodes: usize, out: PathBuf, g: GenesisArgs) -> i32 {
     if !(1..=21).contains(&nodes) {
-        eprintln!("❌ --nodes muss zwischen 1 und 21 liegen");
+        eprintln!("❌ --nodes must be between 1 and 21");
         return 2;
     }
     let keys: Vec<KeyPair> = (0..nodes).map(|_| KeyPair::generate()).collect();
@@ -208,7 +208,7 @@ fn testnet(nodes: usize, out: PathBuf, g: GenesisArgs) -> i32 {
         println!("✅ node{}: Validator {}", i + 1, address_to_string(&public_key_to_address(&k.public_key)));
     }
     let chain = rj_chain::blockchain::Blockchain::from_genesis(genesis).expect("genesis");
-    println!("   Genesis-Hash: {}", chain.blocks[0].hash.to_hex());
+    println!("   Genesis hash: {}", chain.blocks[0].hash.to_hex());
     0
 }
 
@@ -226,14 +226,14 @@ fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
     let chain = match rj_chain::blockchain::Blockchain::from_genesis(g.clone()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("❌ Genesis ungültig: {}", e);
+            eprintln!("❌ Invalid genesis: {}", e);
             return 2;
         }
     };
     let hash = chain.blocks[0].hash.to_hex();
     if let Some(want) = expect_hash {
         if !want.trim().eq_ignore_ascii_case(&hash) {
-            eprintln!("❌ Genesis-Hash passt nicht: Datei {} – erwartet {}", hash, want.trim());
+            eprintln!("❌ Genesis hash mismatch: file {} – expected {}", hash, want.trim());
             return 2;
         }
     }
@@ -241,9 +241,9 @@ fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
     let key = KeyPair::generate();
     match store.init(&g, &key) {
         Ok(()) => {
-            println!("✅ Beobachter-Node angelegt in {} – Netz {}", store.dir().display(), g.chain_id);
-            println!("   Genesis-Hash: {}", hash);
-            println!("   Starten: rj-chain --data {} run --peer <URL eines Netz-Nodes>", store.dir().display());
+            println!("✅ Observer node created in {} – network {}", store.dir().display(), g.chain_id);
+            println!("   Genesis hash: {}", hash);
+            println!("   Start: rj-chain --data {} run --peer <URL of a network node>", store.dir().display());
             0
         }
         Err(e) => {
@@ -257,12 +257,12 @@ fn load(store: Store) -> Option<Node> {
     match Node::load(store) {
         Ok((node, repaired)) => {
             if repaired {
-                eprintln!("⚠️  unvollständige letzte Zeile in blocks.jsonl entfernt (Absturz beim Schreiben)");
+                eprintln!("⚠️  removed incomplete last line in blocks.jsonl (crash while writing)");
             }
             Some(node)
         }
         Err(e) => {
-            eprintln!("❌ Kette konnte nicht geladen werden: {}", e);
+            eprintln!("❌ Could not load the chain: {}", e);
             None
         }
     }
@@ -271,9 +271,9 @@ fn load(store: Store) -> Option<Node> {
 fn verify(store: Store) -> i32 {
     let Some(node) = load(store) else { return 1 };
     let c = &node.chain;
-    println!("✅ Kette gültig: {} Blöcke geprüft", c.height());
-    println!("   Kopf: {}", c.latest_block().hash.to_hex());
-    println!("   Transaktionen: {}, Records: {}, Konten: {}", c.tx_index.len(), c.record_index.len(), c.balances.len());
+    println!("✅ Chain valid: {} blocks verified", c.height());
+    println!("   Head: {}", c.latest_block().hash.to_hex());
+    println!("   Transactions: {}, records: {}, accounts: {}", c.tx_index.len(), c.record_index.len(), c.balances.len());
     0
 }
 
@@ -282,9 +282,9 @@ fn info(store: &Store) -> i32 {
         (Ok(g), Ok(k)) => {
             let chain = rj_chain::blockchain::Blockchain::from_genesis(g.clone()).expect("genesis");
             println!("Chain-ID: {}", g.chain_id);
-            println!("Genesis-Hash: {}", chain.blocks[0].hash.to_hex());
-            println!("Node-Adresse: {}", address_to_string(&public_key_to_address(&k.public_key)));
-            println!("Validatoren: {}, Record-Schreiber: {}, Slot: {} s, Mindestgebühr: {} RJC", g.authorities.len(), g.record_writers.len(), g.block_time, format_rjc(g.min_fee));
+            println!("Genesis hash: {}", chain.blocks[0].hash.to_hex());
+            println!("Node address: {}", address_to_string(&public_key_to_address(&k.public_key)));
+            println!("Validators: {}, record writers: {}, slot: {} s, minimum fee: {} RJC", g.authorities.len(), g.record_writers.len(), g.block_time, format_rjc(g.min_fee));
             0
         }
         (Err(e), _) | (_, Err(e)) => {
@@ -298,18 +298,18 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
     let Some(mut node) = load(store) else { return 1 };
     if let Some(fw) = faucet_wallet {
         let Some(amount) = parse_rjc(&faucet_amount).filter(|a| *a > 0) else {
-            eprintln!("❌ ungültige --faucet-amount");
+            eprintln!("❌ invalid --faucet-amount");
             return 2;
         };
         match load_keypair(&fw) {
             Ok(kp) => {
                 let f = rj_chain::node::Faucet::new(kp, amount);
                 let a = f.address();
-                println!("🚰 Faucet aktiv: {} – {} RJC pro Auszahlung, Bestand {} RJC", address_to_string(&a), format_rjc(f.amount), format_rjc(node.chain.get_balance(&a)));
+                println!("🚰 Faucet active: {} – {} RJC per payout, balance {} RJC", address_to_string(&a), format_rjc(f.amount), format_rjc(node.chain.get_balance(&a)));
                 node.faucet = Some(f);
             }
             Err(e) => {
-                eprintln!("❌ Faucet-Wallet: {}", e);
+                eprintln!("❌ Faucet wallet: {}", e);
                 return 1;
             }
         }
@@ -320,9 +320,9 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
     let me = node.public_key().to_vec();
     let role = match g.authorities.iter().position(|a| a.0 == me) {
         Some(i) => format!("Validator {}/{}", i + 1, g.authorities.len()),
-        None => format!("Beobachter ({} Validatoren)", g.authorities.len()),
+        None => format!("Observer ({} validators)", g.authorities.len()),
     };
-    println!("🚀 RJ Chain Node – {} – Höhe {} – {} – Slot {} s", g.chain_id, node.chain.height(), role, g.block_time);
+    println!("🚀 RJ Chain node – {} – height {} – {} – slot {} s", g.chain_id, node.chain.height(), role, g.block_time);
     if !peers.is_empty() {
         println!("🔗 Peers: {}", peers.join(", "));
     }
@@ -339,9 +339,9 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
                 match res {
                     Ok(Ok(Some(b))) => println!("⛓  Block {} – {} Tx, {} Records – {}…", b.height, b.transactions.len(), b.records.len(), &b.hash.to_hex()[..16]),
                     Ok(Ok(None)) => {}
-                    Ok(Err(e)) => eprintln!("❌ Blockproduktion fehlgeschlagen: {}", e),
+                    Ok(Err(e)) => eprintln!("❌ Block production failed: {}", e),
                     Err(_) => {
-                        eprintln!("❌ Node-Zustand beschädigt (Mutex) – beende");
+                        eprintln!("❌ Node state corrupted (mutex) – exiting");
                         std::process::exit(1);
                     }
                 }

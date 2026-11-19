@@ -1,7 +1,5 @@
 # RJ Chain
 
-**English** · [Deutsch](#deutsch)
-
 RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-quantum signatures (ML-DSA-44, NIST FIPS 204)**. Native coin: **RJC** (8 decimals).
 
 > ⚠️ **Testnet only.** `rj-testnet-2` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
@@ -78,34 +76,3 @@ Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In 
 ## License
 [MIT](LICENSE). `web/vendor/pq.min.js` is from noble-post-quantum (MIT, see `web/vendor/LICENSE-noble-post-quantum`).
 
----
-
-<a id="deutsch"></a>
-# RJ Chain (Deutsch)
-
-RJ Chain ist eine kleine Proof-of-Authority-Blockchain in Rust mit **quantensicheren Signaturen (ML-DSA-44, NIST FIPS 204)**. Eigene Münze: **RJC** (8 Nachkommastellen).
-
-> ⚠️ **Nur Testnetz.** Coins im `rj-testnet-2` haben **keinen Wert**. Eine externe Sicherheitsprüfung gab es noch nicht. Nicht für echtes Geld verwenden.
-
-## Eigene Node betreiben
-
-Jeder kann eine **Beobachter-Node** betreiben: Sie lädt alle Blöcke, prüft jede Signatur und Regel selbst und stellt Explorer und RPC bereit. Blöcke erzeugen nur die Validatoren aus der Genesis-Datei.
-
-**Mit Docker:**
-```bash
-docker build -t rj-chain .
-docker run -d --name rj-chain -p 127.0.0.1:8545:8545 -v rj-chain-data:/data \
-  -e RJ_PEERS="https://testnet.rj-group.pw" rj-chain
-```
-
-**Aus dem Quellcode** (Rust 1.85+):
-```bash
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://testnet.rj-group.pw
-```
-
-Danach Explorer und Browser-Wallet unter http://127.0.0.1:8545.
-Öffentliche Seed-Nodes stehen in `networks/rj-testnet-2/peers.txt`.
-
-**Geheim halten:** `node_key.json` und alle `*wallet*.json` enthalten private Schlüssel – Rechte 600, sichern, nie weitergeben oder einchecken.
-
-Lizenz: [MIT](LICENSE).

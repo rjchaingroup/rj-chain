@@ -6,6 +6,8 @@ use crate::{Hash, RJError, Result};
 
 pub const MAX_MEMPOOL_TXS: usize = 10_000;
 pub const MAX_MEMPOOL_RECORDS: usize = 10_000;
+/// At most this many waiting transactions per sender (protects the mempool against spam with future nonces)
+pub const MAX_PENDING_PER_SENDER: u64 = 16;
 /// Records mit Zeitstempel weiter als das in der Zukunft/Vergangenheit werden nicht angenommen
 pub const RECORD_MAX_SKEW: i64 = 3600;
 /// Faucet: Wartezeit pro Adresse (Sekunden) und höchstens so viele Auszahlungen pro Minute insgesamt
@@ -72,25 +74,25 @@ impl Node {
     pub fn submit_transaction(&mut self, tx: Transaction) -> Result<Hash> {
         tx.validate()?;
         if tx.chain_id != self.chain.genesis.chain_id {
-            return Err(RJError::InvalidTransaction(format!("Falsche Kette: {} (dieser Node: {})", tx.chain_id, self.chain.genesis.chain_id)));
+            return Err(RJError::InvalidTransaction(format!("Wrong chain: {} (this node: {})", tx.chain_id, self.chain.genesis.chain_id)));
         }
         if tx.fee < self.chain.genesis.min_fee {
-            return Err(RJError::InvalidTransaction(format!("Gebühr zu niedrig – mindestens {} RJC", crate::units::format_rjc(self.chain.genesis.min_fee))));
+            return Err(RJError::InvalidTransaction(format!("Fee too low – at least {} RJC", crate::units::format_rjc(self.chain.genesis.min_fee))));
         }
         // Token-Aktionen: verständliche Fehler schon beim Einreichen (endgültig geprüft wird im Block)
         match &tx.action {
             crate::blockchain::TxAction::TokenCreate { symbol, .. } => {
                 if tx.fee < self.chain.genesis.token_create_fee {
-                    return Err(RJError::InvalidTransaction(format!("Token anlegen kostet mindestens {} RJC Gebühr", crate::units::format_rjc(self.chain.genesis.token_create_fee))));
+                    return Err(RJError::InvalidTransaction(format!("Creating a token costs a fee of at least {} RJC", crate::units::format_rjc(self.chain.genesis.token_create_fee))));
                 }
                 if self.chain.tokens.contains_key(symbol) || self.mempool_txs.iter().any(|t| matches!(&t.action, crate::blockchain::TxAction::TokenCreate { symbol: s2, .. } if s2 == symbol)) {
-                    return Err(RJError::InvalidTransaction(format!("Token-Symbol {} ist schon vergeben", symbol)));
+                    return Err(RJError::InvalidTransaction(format!("Token symbol {} is already taken", symbol)));
                 }
             }
             a if !a.is_transfer() => {
                 let sym = a.symbol().unwrap_or("");
                 if !self.chain.tokens.contains_key(sym) {
-                    return Err(RJError::InvalidTransaction(format!("Unbekannter Token {}", sym)));
+                    return Err(RJError::InvalidTransaction(format!("Unknown token {}", sym)));
                 }
             }
             _ => {}
@@ -102,13 +104,26 @@ impl Node {
         if tx.nonce < self.chain.get_nonce(&tx.from) {
             return Err(RJError::InvalidTransaction("Nonce already used".into()));
         }
+        let base = self.chain.get_nonce(&tx.from);
+        if tx.nonce >= base + MAX_PENDING_PER_SENDER {
+            return Err(RJError::InvalidTransaction(format!("Too many pending transactions from this address (max {})", MAX_PENDING_PER_SENDER)));
+        }
+        // The balance must cover this and every other waiting transaction of the sender –
+        // otherwise addresses without funds could fill the mempool for free.
+        let mut need = tx.total_cost()? as u128;
+        for t in self.mempool_txs.iter().filter(|t| t.from == tx.from) {
+            need += t.total_cost().unwrap_or(u64::MAX) as u128;
+        }
+        if need > self.chain.get_balance(&tx.from) as u128 {
+            return Err(RJError::InvalidTransaction("Insufficient balance (including your pending transactions)".into()));
+        }
         // Ist sie als Nächstes dran, gleich vollständig prüfen (Guthaben, Token-Regeln …),
         // damit nichts Ungültiges im Wartebereich hängen bleibt und spätere Transaktionen blockiert
         if tx.nonce == self.chain.get_nonce(&tx.from) {
             self.chain.check_transaction(&tx)?;
         }
         if self.mempool_txs.iter().any(|t| t.from == tx.from && t.nonce == tx.nonce) {
-            return Err(RJError::InvalidTransaction("Nonce bereits vergeben (andere Transaktion wartet) – bitte erneut senden".into()));
+            return Err(RJError::InvalidTransaction("Nonce already in use (another transaction is pending) – please send again".into()));
         }
         if self.mempool_txs.len() >= MAX_MEMPOOL_TXS {
             return Err(RJError::InvalidTransaction("Mempool full".into()));
@@ -155,28 +170,28 @@ impl Node {
     /// Faucet-Auszahlung an `to` (nur wenn ein Faucet konfiguriert ist)
     pub fn faucet_claim(&mut self, to: crate::Address, now: i64) -> Result<Hash> {
         let (from, amount, fee, key) = match &mut self.faucet {
-            None => return Err(RJError::InvalidTransaction("Faucet ist auf diesem Node nicht aktiv".into())),
+            None => return Err(RJError::InvalidTransaction("The faucet is not enabled on this node".into())),
             Some(f) => {
                 if let Some(t) = f.last_claim.get(&to) {
                     if now - t < FAUCET_COOLDOWN {
                         let min = (FAUCET_COOLDOWN - (now - t) + 59) / 60;
-                        return Err(RJError::InvalidTransaction(format!("Diese Adresse hat schon Test-RJC bekommen – wieder in {} Min.", min)));
+                        return Err(RJError::InvalidTransaction(format!("This address already received test RJC – try again in {} min", min)));
                     }
                 }
                 f.recent.retain(|t| now - t < 60);
                 if f.recent.len() >= FAUCET_MAX_PER_MINUTE {
-                    return Err(RJError::InvalidTransaction("Faucet ausgelastet – bitte in einer Minute erneut".into()));
+                    return Err(RJError::InvalidTransaction("Faucet is busy – please try again in a minute".into()));
                 }
                 (f.address(), f.amount, f.fee, f.key.clone())
             }
         };
         if to == from {
-            return Err(RJError::InvalidTransaction("Faucet kann nicht an sich selbst zahlen".into()));
+            return Err(RJError::InvalidTransaction("The faucet cannot pay itself".into()));
         }
         let fee = fee.max(self.chain.genesis.min_fee);
         let pending: u64 = self.mempool_txs.iter().filter(|t| t.from == from).map(|t| t.amount + t.fee).sum();
         if self.chain.get_balance(&from) < pending + amount + fee {
-            return Err(RJError::InvalidTransaction("Faucet ist leer".into()));
+            return Err(RJError::InvalidTransaction("The faucet is empty".into()));
         }
         let mut tx = Transaction::new(&self.chain.genesis.chain_id.clone(), from, to, amount, fee, self.next_nonce(&from));
         tx.sign(&key)?;
@@ -286,6 +301,45 @@ impl Node {
 mod tests {
     use super::*;
     use crate::blockchain::{Allocation, GenesisConfig, PubKey};
+
+    #[test]
+    fn test_mempool_spam_protection() {
+        let auth = KeyPair::generate();
+        let alice = KeyPair::generate();
+        let mallory = KeyPair::generate();
+        let alice_addr = public_key_to_address(&alice.public_key);
+        let mallory_addr = public_key_to_address(&mallory.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 1000,
+            chain_id: "t".into(), timestamp: 1,
+            authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
+            allocations: vec![Allocation { address: alice_addr, amount: 1000 }],
+            message: String::new(),
+        };
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), auth.clone());
+        // no balance + future nonce: used to skip every balance check
+        let mut m = Transaction::new("t", mallory_addr, [5u8; 32], 10, 1, 5);
+        m.sign(&mallory).unwrap();
+        assert!(node.submit_transaction(m).is_err(), "address without funds must not fill the mempool");
+        // at most MAX_PENDING_PER_SENDER waiting transactions per sender
+        for nonce in 0..MAX_PENDING_PER_SENDER {
+            let mut t = Transaction::new("t", alice_addr, [5u8; 32], 1, 1, nonce);
+            t.sign(&alice).unwrap();
+            node.submit_transaction(t).unwrap();
+        }
+        let mut t = Transaction::new("t", alice_addr, [5u8; 32], 1, 1, MAX_PENDING_PER_SENDER);
+        t.sign(&alice).unwrap();
+        assert!(node.submit_transaction(t).is_err(), "too many pending");
+        // the balance has to cover all pending transactions together
+        let cfg2 = node.chain.genesis.clone();
+        let mut node2 = Node::in_memory(Blockchain::from_genesis(cfg2).unwrap(), auth);
+        let mut a = Transaction::new("t", alice_addr, [5u8; 32], 600, 1, 0);
+        a.sign(&alice).unwrap();
+        node2.submit_transaction(a).unwrap();
+        let mut b = Transaction::new("t", alice_addr, [5u8; 32], 600, 1, 1);
+        b.sign(&alice).unwrap();
+        assert!(node2.submit_transaction(b).is_err(), "1202 > 1000 balance");
+    }
 
     #[test]
     fn test_node_produces_from_mempool() {

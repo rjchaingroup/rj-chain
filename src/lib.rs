@@ -190,7 +190,7 @@ pub mod u64str {
         impl<'de> de::Visitor<'de> for V {
             type Value = u64;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("u64 als Zahl oder String")
+                f.write_str("u64 as number or string")
             }
             fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<u64, E> {
                 Ok(v)

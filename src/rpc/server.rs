@@ -136,7 +136,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("🌐 RPC + Explorer: http://{}", addr);
     if limiter.rate > 0.0 {
-        println!("🛡  Limit: {} Anfragen/s pro IP (Spitze {}), Faucet 1× pro {} s und IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP aus Proxy-Header" } else { "" });
+        println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP from proxy header" } else { "" });
     }
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
@@ -180,13 +180,13 @@ async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<
     }
     let ip = st.limiter.client_ip(peer.ip(), &headers);
     if !st.limiter.allow(ip) {
-        return (StatusCode::TOO_MANY_REQUESTS, Json(RpcResponse::error(request.id, -32005, "Zu viele Anfragen – bitte kurz warten / rate limit exceeded"))).into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, Json(RpcResponse::error(request.id, -32005, "Too many requests – please wait a moment"))).into_response();
     }
     let is_faucet = request.method == "faucet";
     let now = chrono::Utc::now().timestamp();
     if is_faucet {
         if let Some(wait) = st.limiter.faucet_wait(ip, now) {
-            let msg = format!("Von dieser IP gab es schon Test-RJC – wieder in {} Min.", (wait + 59) / 60);
+            let msg = format!("This IP already received test RJC – try again in {} min", (wait + 59) / 60);
             return Json(RpcResponse::error(request.id, -32000, msg)).into_response();
         }
     }

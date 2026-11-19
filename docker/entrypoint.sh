@@ -1,6 +1,6 @@
 #!/bin/sh
-# Legt beim ersten Start eine Beobachter-Node für $RJ_NETWORK an und startet sie.
-# RJ_PEERS: Leerzeichen-getrennte Peer-URLs (Standard: networks/$RJ_NETWORK/peers.txt)
+# On first start, creates an observer node for $RJ_NETWORK, then starts it.
+# RJ_PEERS: space-separated peer URLs (default: networks/$RJ_NETWORK/peers.txt)
 set -e
 NET_DIR="/networks/$RJ_NETWORK"
 if [ ! -f "$RJ_CHAIN_DATA/genesis.json" ]; then
