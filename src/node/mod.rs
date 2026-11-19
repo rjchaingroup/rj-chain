@@ -1,0 +1,353 @@
+//! Node: Kette + Speicher + Mempool + Blockproduktion
+use crate::blockchain::{Block, Blockchain, Record, Transaction};
+use crate::crypto::{public_key_to_address, KeyPair};
+use crate::storage::Store;
+use crate::{Hash, RJError, Result};
+
+pub const MAX_MEMPOOL_TXS: usize = 10_000;
+pub const MAX_MEMPOOL_RECORDS: usize = 10_000;
+/// Records mit Zeitstempel weiter als das in der Zukunft/Vergangenheit werden nicht angenommen
+pub const RECORD_MAX_SKEW: i64 = 3600;
+/// Faucet: Wartezeit pro Adresse (Sekunden) und höchstens so viele Auszahlungen pro Minute insgesamt
+pub const FAUCET_COOLDOWN: i64 = 3600;
+pub const FAUCET_MAX_PER_MINUTE: usize = 10;
+
+/// Testnetz-Faucet: verschenkt Test-RJC aus einer eigenen Wallet
+pub struct Faucet {
+    pub key: KeyPair,
+    pub amount: u64,
+    pub fee: u64,
+    last_claim: std::collections::HashMap<crate::Address, i64>,
+    recent: Vec<i64>,
+}
+
+impl Faucet {
+    pub fn new(key: KeyPair, amount: u64) -> Self {
+        Faucet { key, amount, fee: 1, last_claim: Default::default(), recent: vec![] }
+    }
+    pub fn address(&self) -> crate::Address {
+        public_key_to_address(&self.key.public_key)
+    }
+}
+
+pub struct Node {
+    pub chain: Blockchain,
+    pub store: Option<Store>,
+    key: KeyPair,
+    pub mempool_txs: Vec<Transaction>,
+    pub mempool_records: Vec<Record>,
+    pub faucet: Option<Faucet>,
+    /// Neue Transaktionen/Records, die an andere Nodes weitergegeben werden (JSON-RPC-Aufrufe)
+    pub outbox: Vec<serde_json::Value>,
+    /// Bekannte Peers (nur zur Anzeige)
+    pub peers: Vec<String>,
+}
+
+pub const MAX_OUTBOX: usize = 2_000;
+
+impl Node {
+    /// Lädt Genesis, Schlüssel und alle Blöcke aus dem Datenordner und prüft die gesamte Kette
+    pub fn load(store: Store) -> Result<(Self, bool)> {
+        let genesis = store.load_genesis()?;
+        let key = store.load_key()?;
+        // Schlüssel ohne Validator-Rolle = Beobachter-Node: prüft und speichert Blöcke,
+        // produce_block() erzeugt nur im eigenen Slot, also nie für Beobachter
+        let (blocks, truncated) = store.load_blocks()?;
+        let chain = Blockchain::replay(genesis, blocks)?;
+        if truncated {
+            store.repair_tail(&chain.blocks[1..])?;
+        }
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }, truncated))
+    }
+
+    /// Node nur im Speicher (für Tests)
+    pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }
+    }
+
+    pub fn public_key(&self) -> &[u8] {
+        &self.key.public_key
+    }
+
+    pub fn submit_transaction(&mut self, tx: Transaction) -> Result<Hash> {
+        tx.validate()?;
+        if tx.chain_id != self.chain.genesis.chain_id {
+            return Err(RJError::InvalidTransaction(format!("Falsche Kette: {} (dieser Node: {})", tx.chain_id, self.chain.genesis.chain_id)));
+        }
+        if tx.fee < self.chain.genesis.min_fee {
+            return Err(RJError::InvalidTransaction(format!("Gebühr zu niedrig – mindestens {} RJC", crate::units::format_rjc(self.chain.genesis.min_fee))));
+        }
+        let h = tx.hash();
+        if self.chain.tx_index.contains_key(&h) || self.mempool_txs.iter().any(|t| t.hash() == h) {
+            return Err(RJError::InvalidTransaction("Transaction already known".into()));
+        }
+        if tx.nonce < self.chain.get_nonce(&tx.from) {
+            return Err(RJError::InvalidTransaction("Nonce already used".into()));
+        }
+        if self.mempool_txs.iter().any(|t| t.from == tx.from && t.nonce == tx.nonce) {
+            return Err(RJError::InvalidTransaction("Nonce bereits vergeben (andere Transaktion wartet) – bitte erneut senden".into()));
+        }
+        if self.mempool_txs.len() >= MAX_MEMPOOL_TXS {
+            return Err(RJError::InvalidTransaction("Mempool full".into()));
+        }
+        if self.outbox.len() < MAX_OUTBOX {
+            self.outbox.push(serde_json::json!({ "method": "sendRawTransaction", "params": { "tx": &tx } }));
+        }
+        self.mempool_txs.push(tx);
+        Ok(h)
+    }
+
+    pub fn submit_record(&mut self, r: Record) -> Result<Hash> {
+        r.validate()?;
+        if !self.chain.genesis.may_write_records(&r.public_key) {
+            return Err(RJError::InvalidRecord("Key not allowed to write records".into()));
+        }
+        let now = chrono::Utc::now().timestamp();
+        if (r.timestamp - now).abs() > RECORD_MAX_SKEW {
+            return Err(RJError::InvalidRecord("Record timestamp too far from node time".into()));
+        }
+        let h = r.hash();
+        if self.chain.record_index.contains_key(&h) || self.mempool_records.iter().any(|x| x.hash() == h) {
+            return Err(RJError::InvalidRecord("Record already known".into()));
+        }
+        if self.mempool_records.len() >= MAX_MEMPOOL_RECORDS {
+            return Err(RJError::InvalidRecord("Mempool full".into()));
+        }
+        if self.outbox.len() < MAX_OUTBOX {
+            self.outbox.push(serde_json::json!({ "method": "submitRecord", "params": { "record": &r } }));
+        }
+        self.mempool_records.push(r);
+        Ok(h)
+    }
+
+    /// Nächste freie Nonce einer Adresse (bestätigt + wartend im Mempool)
+    pub fn next_nonce(&self, addr: &crate::Address) -> u64 {
+        let mut n = self.chain.get_nonce(addr);
+        while self.mempool_txs.iter().any(|t| &t.from == addr && t.nonce == n) {
+            n += 1;
+        }
+        n
+    }
+
+    /// Faucet-Auszahlung an `to` (nur wenn ein Faucet konfiguriert ist)
+    pub fn faucet_claim(&mut self, to: crate::Address, now: i64) -> Result<Hash> {
+        let (from, amount, fee, key) = match &mut self.faucet {
+            None => return Err(RJError::InvalidTransaction("Faucet ist auf diesem Node nicht aktiv".into())),
+            Some(f) => {
+                if let Some(t) = f.last_claim.get(&to) {
+                    if now - t < FAUCET_COOLDOWN {
+                        let min = (FAUCET_COOLDOWN - (now - t) + 59) / 60;
+                        return Err(RJError::InvalidTransaction(format!("Diese Adresse hat schon Test-RJC bekommen – wieder in {} Min.", min)));
+                    }
+                }
+                f.recent.retain(|t| now - t < 60);
+                if f.recent.len() >= FAUCET_MAX_PER_MINUTE {
+                    return Err(RJError::InvalidTransaction("Faucet ausgelastet – bitte in einer Minute erneut".into()));
+                }
+                (f.address(), f.amount, f.fee, f.key.clone())
+            }
+        };
+        if to == from {
+            return Err(RJError::InvalidTransaction("Faucet kann nicht an sich selbst zahlen".into()));
+        }
+        let fee = fee.max(self.chain.genesis.min_fee);
+        let pending: u64 = self.mempool_txs.iter().filter(|t| t.from == from).map(|t| t.amount + t.fee).sum();
+        if self.chain.get_balance(&from) < pending + amount + fee {
+            return Err(RJError::InvalidTransaction("Faucet ist leer".into()));
+        }
+        let mut tx = Transaction::new(&self.chain.genesis.chain_id.clone(), from, to, amount, fee, self.next_nonce(&from));
+        tx.sign(&key)?;
+        let h = self.submit_transaction(tx)?;
+        if let Some(f) = &mut self.faucet {
+            f.last_claim.insert(to, now);
+            f.recent.push(now);
+        }
+        Ok(h)
+    }
+
+    /// Erzeugt einen Block aus dem Mempool (falls etwas ansteht), speichert ihn und hängt ihn an
+    pub fn produce_block(&mut self) -> Result<Option<Block>> {
+        if self.mempool_txs.is_empty() && self.mempool_records.is_empty() {
+            return Ok(None);
+        }
+        // Nur im eigenen Slot und höchstens ein Block pro Slot
+        let now = chrono::Utc::now().timestamp();
+        let g = &self.chain.genesis;
+        if g.producer_for(now).0 != self.key.public_key {
+            return Ok(None);
+        }
+        let prev = self.chain.latest_block();
+        if prev.height > 0 && g.slot(now) <= g.slot(prev.timestamp) {
+            return Ok(None);
+        }
+        let producer_addr = public_key_to_address(&self.key.public_key);
+        let txs = self.chain.select_valid_transactions(&self.mempool_txs, &producer_addr);
+        let mut records: Vec<Record> = Vec::new();
+        for r in &self.mempool_records {
+            if records.len() >= crate::blockchain::chain::MAX_RECORDS_PER_BLOCK {
+                break;
+            }
+            if !self.chain.record_index.contains_key(&r.hash()) {
+                records.push(r.clone());
+            }
+        }
+        // Transaktionen, die (noch) nicht passen, z. B. Nonce-Lücke, bleiben im Mempool; endgültig ungültige fliegen raus
+        if txs.is_empty() && records.is_empty() {
+            self.prune_mempool();
+            return Ok(None);
+        }
+        let block = self.chain.build_block(&self.key, txs, records, chrono::Utc::now().timestamp())?;
+        if let Some(store) = &self.store {
+            store.append_block(&block)?; // erst dauerhaft speichern, dann anwenden
+        }
+        self.chain.apply_block(block.clone(), true)?;
+        self.prune_mempool();
+        Ok(Some(block))
+    }
+
+    /// Block von einem anderen Node: vollständig prüfen, anhängen, speichern
+    pub fn apply_remote_block(&mut self, block: Block) -> Result<()> {
+        self.chain.apply_block(block.clone(), true)?;
+        if let Some(store) = &self.store {
+            store.append_block(&block)?;
+        }
+        self.prune_mempool();
+        Ok(())
+    }
+
+    /// Längere gültige Kette übernehmen (Fork-Auflösung). Transaktionen/Records aus verworfenen
+    /// Blöcken kommen zurück in den Mempool. Gibt die Anzahl verworfener Blöcke zurück.
+    pub fn adopt_chain(&mut self, new_chain: Blockchain) -> Result<usize> {
+        if new_chain.genesis != self.chain.genesis {
+            return Err(RJError::ConsensusError("different genesis".into()));
+        }
+        if new_chain.height() <= self.chain.height() {
+            return Err(RJError::ConsensusError("candidate chain is not longer".into()));
+        }
+        let mut common = 0usize;
+        while common < self.chain.blocks.len() && common < new_chain.blocks.len() && self.chain.blocks[common].hash == new_chain.blocks[common].hash {
+            common += 1;
+        }
+        if let Some(store) = &self.store {
+            store.repair_tail(&new_chain.blocks[1..])?;
+        }
+        let old = std::mem::replace(&mut self.chain, new_chain);
+        let dropped = old.blocks.len() - common;
+        for b in old.blocks.into_iter().skip(common) {
+            for t in b.transactions {
+                if !self.chain.tx_index.contains_key(&t.hash()) && !self.mempool_txs.iter().any(|m| m.hash() == t.hash()) {
+                    self.mempool_txs.push(t);
+                }
+            }
+            for r in b.records {
+                if !self.chain.record_index.contains_key(&r.hash()) && !self.mempool_records.iter().any(|m| m.hash() == r.hash()) {
+                    self.mempool_records.push(r);
+                }
+            }
+        }
+        self.prune_mempool();
+        Ok(dropped)
+    }
+
+    fn prune_mempool(&mut self) {
+        let chain = &self.chain;
+        self.mempool_txs.retain(|t| !chain.tx_index.contains_key(&t.hash()) && t.nonce >= chain.get_nonce(&t.from));
+        self.mempool_records.retain(|r| !chain.record_index.contains_key(&r.hash()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blockchain::{Allocation, GenesisConfig, PubKey};
+
+    #[test]
+    fn test_node_produces_from_mempool() {
+        let auth = KeyPair::generate();
+        let alice = KeyPair::generate();
+        let alice_addr = public_key_to_address(&alice.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0,
+            chain_id: "t".into(),
+            timestamp: 1,
+            authorities: vec![PubKey(auth.public_key.clone())],
+            record_writers: vec![],
+            allocations: vec![Allocation { address: alice_addr, amount: 100 }],
+            message: String::new(),
+        };
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg.clone()).unwrap(), auth.clone());
+        assert!(node.produce_block().unwrap().is_none());
+
+        // Nonce 1 vor Nonce 0 eingereicht -> beide landen trotzdem in einem Block
+        let mut t1 = Transaction::new("t", alice_addr, [5u8; 32], 10, 0, 1);
+        t1.sign(&alice).unwrap();
+        let mut t0 = Transaction::new("t", alice_addr, [5u8; 32], 10, 0, 0);
+        t0.sign(&alice).unwrap();
+        node.submit_transaction(t1).unwrap();
+        node.submit_transaction(t0.clone()).unwrap();
+        assert!(node.submit_transaction(t0).is_err(), "duplicate");
+        let mut t0b = Transaction::new("t", alice_addr, [6u8; 32], 11, 0, 0);
+        t0b.sign(&alice).unwrap();
+        assert!(node.submit_transaction(t0b).is_err(), "gleiche Nonce");
+
+        let mut r = Record::new("signal", "{}");
+        r.sign(&auth).unwrap();
+        node.submit_record(r).unwrap();
+
+        let b = node.produce_block().unwrap().unwrap();
+        assert_eq!(b.transactions.len(), 2);
+        assert_eq!(b.records.len(), 1);
+        assert!(node.mempool_txs.is_empty() && node.mempool_records.is_empty());
+        assert_eq!(node.chain.get_balance(&[5u8; 32]), 20);
+
+        // Faucet
+        let mut node2 = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), auth.clone());
+        assert!(node2.faucet_claim([7u8; 32], 1000).is_err(), "kein Faucet");
+        node2.faucet = Some(Faucet::new(alice.clone(), 45));
+        node2.faucet_claim([7u8; 32], 1000).unwrap();
+        assert!(node2.faucet_claim([7u8; 32], 1001).is_err(), "Wartezeit");
+        node2.faucet_claim([8u8; 32], 1001).unwrap();
+        assert_eq!(node2.mempool_txs[1].nonce, node2.mempool_txs[0].nonce + 1);
+        node2.produce_block().unwrap().unwrap();
+        assert_eq!(node2.chain.get_balance(&[7u8; 32]), 45);
+        assert!(node2.faucet_claim([9u8; 32], 1000 + FAUCET_COOLDOWN).is_err(), "Faucet leer");
+
+        // Fremder darf keine Records einreichen
+        let mut bad = Record::new("signal", "{}");
+        bad.sign(&alice).unwrap();
+        assert!(node.submit_record(bad).is_err());
+    }
+
+    #[test]
+    fn test_adopt_longer_fork() {
+        let auth = KeyPair::generate();
+        let alice = KeyPair::generate();
+        let alice_addr = public_key_to_address(&alice.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0,
+            chain_id: "f".into(),
+            timestamp: 1_700_000_000,
+            authorities: vec![PubKey(auth.public_key.clone())],
+            record_writers: vec![],
+            allocations: vec![Allocation { address: alice_addr, amount: 100 }],
+            message: String::new(),
+        };
+        // Kette A: 1 Block mit Tx; Kette B: 2 leere Blöcke -> B ist länger
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg.clone()).unwrap(), auth.clone());
+        let mut t = Transaction::new("f", alice_addr, [5u8; 32], 10, 0, 0);
+        t.sign(&alice).unwrap();
+        let b1 = node.chain.build_block(&auth, vec![t.clone()], vec![], 1_700_000_010).unwrap();
+        node.chain.apply_block(b1, false).unwrap();
+        let mut other = Blockchain::from_genesis(cfg).unwrap();
+        for ts in [1_700_000_011, 1_700_000_012] {
+            let b = other.build_block(&auth, vec![], vec![], ts).unwrap();
+            other.apply_block(b, false).unwrap();
+        }
+        assert!(node.adopt_chain(Blockchain::from_genesis(node.chain.genesis.clone()).unwrap()).is_err(), "kürzer");
+        assert_eq!(node.adopt_chain(other).unwrap(), 1);
+        assert_eq!(node.chain.height(), 2);
+        // Tx aus dem verworfenen Block ist wieder im Mempool
+        assert_eq!(node.mempool_txs.len(), 1);
+        assert_eq!(node.mempool_txs[0].hash(), t.hash());
+    }
+}

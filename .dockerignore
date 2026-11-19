@@ -1,0 +1,5 @@
+target
+.git
+data*
+*wallet*.json
+node_key.json

@@ -1,0 +1,9 @@
+/target
+# geheime Schlüssel nie einchecken
+*wallet*.json
+node_key.json
+/data*/
+/net/
+*.key
+*.pem
+.env

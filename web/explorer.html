@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RJ Chain Explorer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2306b6d4'/%3E%3Ctext x='16' y='22' font-size='15' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23fff'%3ERJ%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0a0e17;--bg2:#111827;--bg3:#1a2332;--line:rgba(255,255,255,.09);
+  --text:#e5e7eb;--dim:#9aa4b2;--muted:#6b7280;--cyan:#22d3ee;--purple:#a78bfa;
+  --green:#34d399;--red:#f87171;--orange:#fbbf24;--link:#67e8f9;
+}
+@media (prefers-color-scheme: light){
+  :root{--bg:#f5f7fb;--bg2:#ffffff;--bg3:#eef2f7;--line:rgba(15,23,42,.12);--text:#0f172a;--dim:#475569;--muted:#64748b;--cyan:#0891b2;--purple:#7c3aed;--green:#059669;--red:#dc2626;--orange:#b45309;--link:#0e7490}
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+a{color:var(--link);text-decoration:none}
+a:hover{text-decoration:underline}
+.header{background:linear-gradient(135deg,#0d1321,#1a1f35);border-bottom:1px solid var(--line);padding:14px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+@media (prefers-color-scheme: light){.header{background:linear-gradient(135deg,#e0f2fe,#ede9fe)}}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text)}
+.brand:hover{text-decoration:none}
+.logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,var(--cyan),var(--purple));display:grid;place-items:center;font-weight:800;color:#fff;font-size:14px}
+.brand h1{font-size:1.15em}
+.brand .sub{color:var(--dim);font-size:.75em}
+.badge{display:inline-block;font-size:.7em;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(251,191,36,.15);color:var(--orange);border:1px solid rgba(251,191,36,.35);vertical-align:middle;margin-left:6px}
+.nav{display:flex;gap:8px;flex-wrap:wrap}
+.nav a{color:var(--dim);font-size:.82em;padding:6px 12px;border:1px solid var(--line);border-radius:8px}
+.nav a:hover{color:var(--text);text-decoration:none;background:rgba(127,127,127,.08)}
+.wrap{max-width:1120px;margin:0 auto;padding:18px 16px 40px}
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h2{font-size:1em;margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.search{display:flex;gap:8px}
+.search input,.inp{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:16px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.btn{background:linear-gradient(135deg,var(--cyan),var(--purple));color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:700;cursor:pointer;font-size:.92em;white-space:nowrap}
+.btn:disabled{opacity:.55;cursor:wait}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.stat{background:var(--bg3);border-radius:12px;padding:12px}
+.stat .n{font-size:1.25em;font-weight:800}
+.stat .t{color:var(--dim);font-size:.74em}
+.grid2{display:grid;grid-template-columns:3fr 2fr;gap:14px}
+.tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+table{width:100%;border-collapse:collapse;font-size:.86em}
+th{color:var(--muted);font-weight:600;text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mono,.addr,.hash{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;word-break:break-all}
+.dim{color:var(--dim)}.small{font-size:.8em}
+.chip{display:inline-block;font-size:.74em;padding:2px 8px;border-radius:999px;background:var(--bg3);border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.chip.green{color:var(--green);border-color:rgba(52,211,153,.4)}
+.chip.orange{color:var(--orange);border-color:rgba(251,191,36,.4)}
+.chip.cyan{color:var(--cyan);border-color:rgba(34,211,238,.4)}
+.in{color:var(--green)}.out{color:var(--red)}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:6px 14px;font-size:.9em}
+.kv dt{color:var(--dim)}
+.kv dd{word-break:break-all}
+.notice{background:rgba(34,211,238,.07);border:1px solid rgba(34,211,238,.25);border-radius:10px;padding:10px 12px;font-size:.86em;color:var(--dim);margin-top:10px}
+.err{color:var(--red);font-size:.88em;margin-top:8px;min-height:1.2em}
+.err:empty{display:none}
+td .hash,td .addr{white-space:nowrap;word-break:normal}
+.ok{color:var(--green)}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow-x:auto;font-size:.82em;line-height:1.55;font-family:ui-monospace,Menlo,Consolas,monospace}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.live{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:p 2s infinite}
+.live.off{background:var(--red);animation:none}
+@keyframes p{70%{box-shadow:0 0 0 8px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
+.back{font-size:.85em;display:inline-block;margin-bottom:10px}
+@media (max-width:900px){.stats{grid-template-columns:repeat(3,1fr)}.grid2{grid-template-columns:1fr}}
+@media (max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}.kv{grid-template-columns:1fr}.kv dt{margin-top:6px}.header{padding:12px 16px}.search{flex-direction:column}.hide-s{display:none}}
+</style>
+</head>
+<body>
+<div class="header">
+  <a class="brand" href="#/">
+    <div class="logo">RJ</div>
+    <div><h1>RJ Chain <span class="badge" id="netBadge">TESTNETZ</span></h1><div class="sub">Eigene Blockchain · Münze RJC · quantensichere Signaturen (ML-DSA)</div></div>
+  </a>
+  <div class="nav">
+    <a href="#/">⛓ Explorer</a>
+    <a href="#/faucet">🚰 Faucet</a>
+    <a href="#/wallet">👛 Wallet</a>
+    <a href="#/about">ℹ️ Über</a>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="card">
+    <form class="search" id="searchForm" autocomplete="off">
+      <input id="q" placeholder="Adresse (RJ…), Blockhöhe, Transaktions- oder Record-Hash" spellcheck="false" aria-label="Suche">
+      <button class="btn" type="submit">Suchen</button>
+    </form>
+    <div class="err" id="searchErr"></div>
+  </div>
+  <div id="view"></div>
+</div>
+
+<script src="/pq.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var view = $('view');
+  var timer = null;
+
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fmt(n) { return Number(n || 0).toLocaleString('de-DE'); }
+  var DEC = 8;
+  // Beträge kommen als String in der kleinsten Einheit (1 RJC = 10^8) – exakt mit BigInt rechnen
+  function units(x) { try { return BigInt(String(x == null ? 0 : x)); } catch (e) { return 0n; } }
+  function rjv(x) {
+    var v = units(x), neg = v < 0n; if (neg) v = -v;
+    var base = 10n ** BigInt(DEC), i = v / base, f = (v % base).toString().padStart(DEC, '0').replace(/0+$/, '');
+    return (neg ? '−' : '') + i.toLocaleString('de-DE') + (f ? ',' + f : '');
+  }
+  function rjc(x) { return rjv(x) + ' RJC'; }
+  // "12,5" oder "12.5" -> BigInt in kleinster Einheit; null bei ungültiger Eingabe
+  function parseRjc(str) {
+    var s = String(str || '').trim().replace(',', '.');
+    if (!/^\d+(\.\d{1,8})?$/.test(s) && !/^\.\d{1,8}$/.test(s)) return null;
+    var p = s.split('.');
+    return BigInt(p[0] || '0') * 10n ** BigInt(DEC) + BigInt((p[1] || '').padEnd(DEC, '0'));
+  }
+  function short(s) { s = String(s || ''); return s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-8) : s; }
+  function ago(ts) {
+    var d = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    if (d < 60) return 'vor ' + d + ' s';
+    if (d < 3600) return 'vor ' + Math.floor(d / 60) + ' Min.';
+    if (d < 86400) return 'vor ' + Math.floor(d / 3600) + ' Std.';
+    return new Date(ts * 1000).toLocaleString('de-DE');
+  }
+  function rjA(a) { a = String(a || ''); return /^RJ/.test(a) ? a : 'RJ' + a; }
+  function when(ts) { return new Date(ts * 1000).toLocaleString('de-DE'); }
+  function aLink(a) { return '<a class="addr" href="#/address/' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</a>'; }
+  function txLink(h) { return '<a class="hash" href="#/tx/' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h)) + '</a>'; }
+  function blkLink(h) { return '<a href="#/block/' + esc(h) + '">#' + esc(fmt(h)) + '</a>'; }
+
+  var rid = 0;
+  function rpc(method, params) {
+    return fetch('/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: method, params: params || {}, id: ++rid }) })
+      .then(function (r) { if (!r.ok) throw new Error('Node antwortet nicht (HTTP ' + r.status + ')'); return r.json(); })
+      .then(function (d) { if (d.error) { var e = new Error(d.error.message); e.code = d.error.code; throw e; } return d.result; });
+  }
+
+  function setLive(ok) {
+    var b = $('netBadge');
+    b.title = ok ? 'Node erreichbar' : 'Node nicht erreichbar';
+  }
+  function fail(e) {
+    view.innerHTML = '<div class="card"><h2>⚠️ Fehler</h2><p class="dim">' + esc(e.message) + '</p><p class="small dim" style="margin-top:8px">Läuft der Node? Start: <span class="mono">./start-testnet.sh</span></p></div>';
+  }
+  function loading() { view.innerHTML = '<div class="card dim">Lade…</div>'; }
+
+  // ---------- Startseite ----------
+  function home() {
+    Promise.all([rpc('getChainInfo'), rpc('getBlocks', { limit: 15 }), rpc('getTopAccounts', { limit: 10 }), rpc('getRecords', { limit: 8 })]).then(function (r) {
+      setLive(true);
+      var i = r[0], blocks = r[1].blocks, top = r[2].accounts, recs = r[3].records;
+      if (/test/i.test(i.chainId)) $('netBadge').textContent = 'TESTNETZ'; else $('netBadge').textContent = i.chainId;
+      var html = '<div class="card"><h2><span class="live"></span> Kette live <span class="chip">' + esc(i.chainId) + '</span><span class="chip">v' + esc(i.version) + '</span></h2>' +
+        '<div class="stats">' +
+        stat(fmt(i.height), 'Blockhöhe') +
+        stat(rjv(i.totalSupply), 'RJC im Umlauf') +
+        stat(fmt(i.accounts), 'Konten') +
+        stat(fmt(i.transactions), 'Transaktionen') +
+        stat(fmt(i.records), 'Records') +
+        stat(fmt(i.mempool.transactions + i.mempool.records), 'Wartend') +
+        '</div><div class="small dim" style="margin-top:10px">Letzter Block ' + ago(i.headTimestamp) + ' · Konsens: Proof of Authority (' + i.authorities.length + ' Validator' + (i.authorities.length > 1 ? 'en, reihum' : '') + ') · Slot ' + i.blockTime + ' s · Signatur: ML-DSA-44' + (i.peers && i.peers.length ? ' · ' + i.peers.length + ' Peer(s)' : '') + '</div></div>';
+
+      html += '<div class="grid2"><div class="card"><h2>⛓ Neueste Blöcke</h2><div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th class="num">Tx</th><th class="num">Records</th><th class="hide-s">Hash</th></tr></thead><tbody>' +
+        blocks.map(function (b) {
+          return '<tr><td>' + blkLink(b.height) + '</td><td class="dim">' + (b.height === 0 ? 'Genesis' : ago(b.timestamp)) + '</td><td class="num">' + b.transactions + '</td><td class="num">' + b.records + '</td><td class="hide-s mono dim">' + esc(short(b.hash)) + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+
+      html += '<div class="card"><h2>🏆 Größte Konten</h2><div class="tbl-wrap"><table><thead><tr><th>Adresse</th><th class="num">RJC</th><th class="num">Anteil</th></tr></thead><tbody>' +
+        (top.length ? top.map(function (a) {
+          return '<tr><td>' + aLink(a.address) + '</td><td class="num">' + rjv(a.balance) + '</td><td class="num dim">' + (a.share * 100).toFixed(2) + ' %</td></tr>';
+        }).join('') : '<tr><td colspan="3" class="dim">Noch keine Konten</td></tr>') + '</tbody></table></div></div></div>';
+
+      if (recs.length) {
+        html += '<div class="card"><h2>📝 Neueste Records</h2><div class="tbl-wrap"><table><thead><tr><th>Art</th><th>Block</th><th>Zeit</th><th>Hash</th></tr></thead><tbody>' +
+          recs.map(function (x) {
+            return '<tr><td><span class="chip cyan">' + esc(x.kind) + '</span></td><td>' + blkLink(x.blockHeight) + '</td><td class="dim">' + ago(x.blockTimestamp) + '</td><td><a class="hash" href="#/record/' + esc(x.hash) + '">' + esc(short(x.hash)) + '</a></td></tr>';
+          }).join('') + '</tbody></table></div></div>';
+      }
+      view.innerHTML = html;
+    }).catch(function (e) { setLive(false); fail(e); });
+  }
+  function stat(n, t) { return '<div class="stat"><div class="n">' + n + '</div><div class="t">' + t + '</div></div>'; }
+
+  // ---------- Block ----------
+  function block(h) {
+    rpc('getBlock', { height: Number(h) }).then(function (b) {
+      var txs = b.transactions || [], recs = b.records || [];
+      var html = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>⛓ Block #' + fmt(b.height) + (b.height === 0 ? ' <span class="chip orange">Genesis</span>' : '') + '</h2><dl class="kv">' +
+        '<dt>Hash</dt><dd class="mono">' + esc(b.hash) + '</dd>' +
+        '<dt>Vorheriger Block</dt><dd class="mono">' + (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">' + esc(b.previous_hash) + '</a>' : esc(b.previous_hash)) + '</dd>' +
+        '<dt>Zeit</dt><dd>' + when(b.timestamp) + '</dd>' +
+        '<dt>Transaktionen</dt><dd>' + txs.length + '</dd>' +
+        '<dt>Records</dt><dd>' + recs.length + '</dd>' +
+        '</dl><div class="row" style="margin-top:12px">' +
+        (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">← #' + fmt(b.height - 1) + '</a>' : '') +
+        '<a href="#/block/' + (b.height + 1) + '">#' + fmt(b.height + 1) + ' →</a></div></div>';
+      if (txs.length) {
+        html += '<div class="card"><h2>💸 Transaktionen</h2><div class="tbl-wrap"><table><thead><tr><th>Von</th><th>An</th><th class="num">Betrag</th><th class="num">Gebühr</th></tr></thead><tbody>' +
+          txs.map(function (t) {
+            return '<tr><td>' + aLink(rjA(t.from)) + '</td><td>' + aLink(rjA(t.to)) + '</td><td class="num">' + rjc(t.amount) + '</td><td class="num dim">' + rjv(t.fee) + '</td></tr>';
+          }).join('') + '</tbody></table></div></div>';
+      }
+      if (recs.length) {
+        html += '<div class="card"><h2>📝 Records</h2>' + recs.map(function (r) {
+          return '<div style="margin-bottom:10px"><span class="chip cyan">' + esc(r.kind) + '</span> <span class="small dim">' + when(r.timestamp) + '</span><pre>' + esc(pretty(r.payload)) + '</pre></div>';
+        }).join('') + '</div>';
+      }
+      view.innerHTML = html;
+    }).catch(fail);
+  }
+  function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } }
+
+  // ---------- Transaktion ----------
+  function tx(h) {
+    rpc('getTransaction', { hash: h }).then(function (t) {
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>💸 Transaktion ' + (t.blockHeight == null ? '<span class="chip orange">wartet auf Block</span>' : '<span class="chip green">bestätigt</span>') + '</h2><dl class="kv">' +
+        '<dt>Hash</dt><dd class="mono">' + esc(t.hash) + '</dd>' +
+        '<dt>Block</dt><dd>' + (t.blockHeight == null ? '–' : blkLink(t.blockHeight)) + '</dd>' +
+        '<dt>Von</dt><dd><a class="mono" href="#/address/' + esc(t.from) + '">' + esc(t.from) + '</a></dd>' +
+        '<dt>An</dt><dd><a class="mono" href="#/address/' + esc(t.to) + '">' + esc(t.to) + '</a></dd>' +
+        '<dt>Betrag</dt><dd><b>' + rjc(t.amount) + '</b></dd>' +
+        '<dt>Gebühr</dt><dd>' + rjc(t.fee) + '</dd>' +
+        '<dt>Nonce</dt><dd>' + t.nonce + '</dd>' +
+        '<dt>Zeit</dt><dd>' + when(t.timestamp) + '</dd>' +
+        '</dl></div>';
+      if (t.blockHeight == null) timer = setTimeout(function () { route(); }, 3000);
+    }).catch(function (e) {
+      if (e.code === -32001) return record(h);
+      fail(e);
+    });
+  }
+
+  // ---------- Record ----------
+  function record(h) {
+    rpc('getRecord', { hash: h }).then(function (r) {
+      if (r.pending) {
+        view.innerHTML = '<div class="card"><h2>📝 Record <span class="chip orange">wartet auf Block</span></h2><p class="mono">' + esc(r.hash) + '</p></div>';
+        timer = setTimeout(function () { route(); }, 3000);
+        return;
+      }
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>📝 Record <span class="chip cyan">' + esc(r.kind) + '</span><span class="chip green">festgeschrieben</span></h2><dl class="kv">' +
+        '<dt>Hash</dt><dd class="mono">' + esc(r.hash) + '</dd>' +
+        '<dt>Block</dt><dd>' + blkLink(r.blockHeight) + ' · ' + when(r.blockTimestamp) + '</dd>' +
+        '<dt>Signiert von</dt><dd><a class="mono" href="#/address/' + esc(r.signer) + '">' + esc(r.signer) + '</a></dd>' +
+        '<dt>Erstellt</dt><dd>' + when(r.timestamp) + '</dd>' +
+        '</dl><h2 style="margin-top:14px">Inhalt</h2><pre>' + esc(pretty(r.payload)) + '</pre>' +
+        '<div class="notice">Dieser Eintrag ist mit einer ML-DSA-44-Signatur gesichert und in Block #' + fmt(r.blockHeight) + ' verankert. Jede spätere Änderung würde die Prüfung der Kette brechen.</div></div>';
+    }).catch(function (e) {
+      if (e.code === -32001) { view.innerHTML = '<div class="card"><h2>Nichts gefunden</h2><p class="dim">Kein Block, keine Transaktion und kein Record mit diesem Hash.</p></div>'; return; }
+      fail(e);
+    });
+  }
+
+  // ---------- Adresse ----------
+  function address(a) {
+    rpc('getAddressTxs', { address: a, limit: 100 }).then(function (d) {
+      var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
+      var rows = d.transactions.map(function (t) {
+        var out = t.from === d.address;
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + (out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from)) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + (out ? '−' : '+') + rjv(t.amount) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+      }).join('');
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>👛 Adresse ' + tags + '</h2><div class="mono" style="margin-bottom:12px">' + esc(d.address) + '</div>' +
+        '<div class="stats" style="grid-template-columns:repeat(3,1fr)">' + stat(rjv(d.balance), 'RJC Guthaben') + stat(fmt(d.nonce), 'Gesendete Tx') + stat(fmt(d.transactions.length), 'Tx angezeigt') + '</div></div>' +
+        '<div class="card"><h2>💸 Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">RJC</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Transaktionen.' + (d.balance ? '' : ' Hol dir Test-RJC im <a href="#/faucet">Faucet</a>.') + '</p>') + '</div>';
+      if (d.transactions.some(function (t) { return t.blockHeight == null; })) timer = setTimeout(function () { route(); }, 3000);
+    }).catch(fail);
+  }
+
+  // ---------- Faucet ----------
+  function faucet(pre) {
+    rpc('getFaucetInfo').then(function (f) {
+      if (!f.enabled) {
+        view.innerHTML = '<div class="card"><h2>🚰 Faucet</h2><p class="dim">Der Faucet ist auf diesem Node nicht eingeschaltet.</p></div>';
+        return;
+      }
+      view.innerHTML = '<div class="card"><h2>🚰 Faucet – kostenlose Test-RJC</h2>' +
+        '<p class="dim small" style="margin-bottom:12px">Pro Adresse ' + rjc(f.amount) + ', einmal pro ' + Math.round(f.cooldownSeconds / 60) + ' Min. Test-RJC haben keinen Wert und gelten nur in diesem Testnetz. Noch Vorrat: ' + rjc(f.balance) + '.</p>' +
+        '<form class="search" id="fForm" autocomplete="off"><input class="inp" id="fAddr" placeholder="Deine Adresse (RJ…)" spellcheck="false" value="' + esc(pre || '') + '"><button class="btn" id="fBtn" type="submit">Test-RJC holen</button></form>' +
+        '<div class="err" id="fMsg"></div>' +
+        '<div class="notice">Noch keine Adresse? Lege mit dem Wallet-Programm eine an: <span class="mono">rj-cli new</span> – siehe <a href="#/wallet">Wallet</a>.</div></div>';
+      $('fForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var a = $('fAddr').value.trim(), m = $('fMsg'), b = $('fBtn');
+        if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) { m.className = 'err'; m.textContent = 'Ungültige Adresse – erwartet RJ + 64 Hex-Zeichen.'; return; }
+        b.disabled = true; m.textContent = '';
+        rpc('faucet', { address: a }).then(function (r) {
+          m.className = 'err ok';
+          m.innerHTML = '✅ ' + rjc(f.amount) + ' unterwegs – im nächsten Block bestätigt. Tx: ' + txLink(r.txHash) + ' · <a href="#/address/' + esc(a) + '">Adresse ansehen</a>';
+          b.disabled = false;
+        }).catch(function (e2) { m.className = 'err'; m.textContent = e2.message; b.disabled = false; });
+      });
+    }).catch(fail);
+  }
+
+  // ---------- Wallet (im Browser) ----------
+  // Schlüssel entstehen hier im Browser (ML-DSA-44) und werden nur verschlüsselt gespeichert
+  // (Passwort -> PBKDF2-SHA256, 310.000 Runden -> AES-256-GCM). Der Node sieht nie einen privaten Schlüssel.
+  var WKEY = 'rjchain.wallet.v1', W = null, wTimer = null, LOCK_MS = 15 * 60 * 1000;
+  var te = new TextEncoder();
+  function hex(b) { return Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join(''); }
+  function unhex(h) { var a = new Uint8Array(h.length / 2); for (var i = 0; i < a.length; i++) a[i] = parseInt(h.substr(i * 2, 2), 16); return a; }
+  function b64(b) { var s = ''; for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s); }
+  function unb64(s) { var r = atob(s), a = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) a[i] = r.charCodeAt(i); return a; }
+  function wLoad() { try { return JSON.parse(localStorage.getItem(WKEY) || 'null'); } catch (e) { return null; } }
+  function wSave(o) { localStorage.setItem(WKEY, JSON.stringify(o)); }
+  function addrOf(pk) { return crypto.subtle.digest('SHA-512', pk).then(function (h) { return 'RJ' + hex(new Uint8Array(h).slice(0, 32)); }); }
+  function deriveKey(pw, salt, iter) {
+    return crypto.subtle.importKey('raw', te.encode(pw), 'PBKDF2', false, ['deriveKey']).then(function (k) {
+      return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: iter }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    });
+  }
+  function seal(secret, pw, kind, pk, address) {
+    var salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iter = 310000;
+    return deriveKey(pw, salt, iter).then(function (k) { return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, k, secret); })
+      .then(function (ct) { return { v: 1, app: 'rj-chain-wallet', kind: kind, address: address, public_key: hex(pk), kdf: 'PBKDF2-SHA256', iter: iter, salt: b64(salt), iv: b64(iv), ct: b64(new Uint8Array(ct)) }; });
+  }
+  function open_(o, pw) {
+    return deriveKey(pw, unb64(o.salt), o.iter).then(function (k) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.ct)); })
+      .then(function (pt) {
+        pt = new Uint8Array(pt);
+        if (o.kind === 'seed') { var kp = RJPQ.keygen(pt); return { pk: kp.publicKey, sk: kp.secretKey, seed: pt, address: o.address }; }
+        return { pk: unhex(o.public_key), sk: pt, address: o.address };
+      }, function () { throw new Error('Falsches Passwort'); });
+  }
+  function touch() { clearTimeout(wTimer); wTimer = setTimeout(function () { W = null; if (view.dataset.p === 'wallet') route(); }, LOCK_MS); }
+  function pqReady() { return typeof RJPQ !== 'undefined' && window.crypto && crypto.subtle; }
+  function download(name, obj) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  // Transaktion exakt so serialisieren wie der Node (bincode): Strings mit u64-Länge, Zahlen little-endian
+  function txSignable(t) {
+    var parts = [], n = 0;
+    function str(s) { var b = te.encode(s); u64(BigInt(b.length)); parts.push(b); n += b.length; }
+    function u64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function i64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigInt64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function raw(b) { parts.push(b); n += b.length; }
+    str('RJ-TX-v2'); str(t.chain_id); raw(unhex(t.from)); raw(unhex(t.to)); u64(t.amount); u64(t.fee); u64(t.nonce); i64(t.timestamp);
+    var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
+    return out;
+  }
+  function pwField(id, ph, auto) { return '<input class="inp" type="password" id="' + id + '" placeholder="' + ph + '" autocomplete="' + auto + '" style="font-family:inherit">'; }
+
+  function wallet() {
+    if (!pqReady()) { view.innerHTML = '<div class="card"><h2>👛 Wallet</h2><p class="dim">Die Wallet braucht einen sicheren Kontext. Bitte über <b>http://localhost:8545</b> öffnen.</p></div>'; return; }
+    var o = wLoad();
+    if (!o) return walletSetup();
+    if (!W) return walletUnlock(o);
+    touch();
+    Promise.all([rpc('getAddressTxs', { address: W.address, limit: 25 }), rpc('getChainInfo')]).then(function (r) {
+      var d = r[0], ci = r[1];
+      var rows = d.transactions.map(function (t) {
+        var out = t.from === d.address;
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + (out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from)) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + (out ? '−' : '+') + rjv(t.amount) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+      }).join('');
+      view.innerHTML = '<div class="card"><h2>👛 Meine Wallet <span class="chip green">entsperrt</span><span style="flex:1"></span><button class="btn" id="wLock" style="padding:6px 12px;background:var(--bg3);color:var(--text)">🔒 Sperren</button></h2>' +
+        '<div class="small dim">Adresse</div><div class="row"><span class="mono" id="wAddr">' + esc(W.address) + '</span><button class="btn" id="wCopy" style="padding:5px 10px;font-size:.78em">Kopieren</button></div>' +
+        '<div class="stats" style="grid-template-columns:repeat(2,1fr);margin-top:12px">' + stat(rjv(d.balance), 'RJC Guthaben') + stat(fmt(d.nonce), 'Gesendete Tx') + '</div>' +
+        (units(d.balance) === 0n ? '<div class="notice">Noch kein Guthaben? <a href="#/faucet/' + esc(W.address) + '">Test-RJC im Faucet holen</a></div>' : '') + '</div>' +
+        '<div class="card"><h2>📤 RJC senden</h2><form id="sForm" autocomplete="off" style="display:grid;gap:8px">' +
+        '<input class="inp" id="sTo" placeholder="Empfänger (RJ…)" spellcheck="false">' +
+        '<div class="row"><input class="inp" id="sAmt" placeholder="Betrag in RJC, z. B. 12,5" inputmode="decimal" style="font-family:inherit"><input class="inp" id="sFee" value="0,0001" inputmode="decimal" title="Gebühr in RJC" style="max-width:150px;font-family:inherit"></div>' +
+        '<div class="small dim">Gebühr in RJC (mindestens ' + rjv(ci.minFee) + '). Sie geht an den Validator, der den Block erzeugt.</div>' +
+        '<button class="btn" id="sBtn" type="submit">Prüfen &amp; senden</button><div class="err" id="sMsg"></div></form></div>' +
+        '<div class="card"><h2>💸 Letzte Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">RJC</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine.</p>') + '</div>' +
+        '<div class="card"><h2>🔐 Sicherung</h2><p class="small dim" style="margin-bottom:10px">Die Wallet liegt nur in diesem Browser. Lade eine Sicherung herunter – sonst ist das Guthaben weg, wenn der Browser-Speicher gelöscht wird.</p>' +
+        '<div class="row"><button class="btn" id="wBackup">⬇ Sicherung (verschlüsselt)</button><button class="btn" id="wExport" style="background:var(--bg3);color:var(--text)">Für rj-cli exportieren (unverschlüsselt)</button><button class="btn" id="wDelete" style="background:transparent;color:var(--red);border:1px solid var(--red)">Wallet aus Browser löschen</button></div></div>';
+      $('wLock').onclick = function () { W = null; route(); };
+      $('wCopy').onclick = function () { navigator.clipboard.writeText(W.address).then(function () { $('wCopy').textContent = '✓ kopiert'; }); };
+      $('wBackup').onclick = function () { download('rj-wallet-' + W.address.slice(2, 10) + '-sicherung.json', wLoad()); };
+      $('wExport').onclick = function () {
+        if (!confirm('Die Datei enthält deinen privaten Schlüssel UNVERSCHLÜSSELT. Wer sie hat, kann über dein Guthaben verfügen. Trotzdem exportieren?')) return;
+        download('wallet.json', { public_key: hex(W.pk), secret_key: hex(W.seed || W.sk), address: W.address });
+      };
+      $('wDelete').onclick = function () {
+        var t = prompt('Wallet wirklich aus diesem Browser löschen? Ohne Sicherung ist das Guthaben verloren.\nZum Bestätigen LÖSCHEN eingeben:');
+        if (t === 'LÖSCHEN') { localStorage.removeItem(WKEY); W = null; route(); }
+      };
+      $('sForm').addEventListener('submit', function (e) { e.preventDefault(); walletSend(ci); });
+    }).catch(fail);
+  }
+
+  function walletSend(ci) {
+    touch();
+    var to = $('sTo').value.trim(), amt = parseRjc($('sAmt').value), fee = parseRjc($('sFee').value), m = $('sMsg'), b = $('sBtn');
+    m.className = 'err'; m.textContent = '';
+    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Ungültige Empfänger-Adresse (RJ + 64 Hex-Zeichen).'; return; }
+    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'An die eigene Adresse senden geht nicht.'; return; }
+    if (amt === null || amt <= 0n) { m.textContent = 'Ungültiger Betrag (höchstens 8 Nachkommastellen).'; return; }
+    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Gebühr zu niedrig – mindestens ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (!confirm('Senden bestätigen\n\nAn: ' + to + '\nBetrag: ' + rjv(amt) + ' RJC\nGebühr: ' + rjv(fee) + ' RJC\n\nEine Überweisung kann nicht rückgängig gemacht werden.')) return;
+    b.disabled = true; m.textContent = 'Signiere…';
+    rpc('getNonce', { address: W.address }).then(function (nv) {
+      var t = { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: amt.toString(), fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000) };
+      var sig = RJPQ.sign(txSignable(t), W.sk);
+      t.signature = hex(sig); t.public_key = hex(W.pk);
+      return rpc('sendRawTransaction', { tx: t });
+    }).then(function (r) {
+      m.className = 'err ok'; m.innerHTML = '✅ Gesendet – wird im nächsten Block bestätigt. Tx: ' + txLink(r.txHash);
+      $('sAmt').value = ''; b.disabled = false;
+      setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
+    }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
+  }
+
+  function walletSetup() {
+    view.innerHTML = '<div class="grid2"><div class="card"><h2>✨ Neue Wallet anlegen</h2>' +
+      '<p class="small dim" style="margin-bottom:10px">Der Schlüssel entsteht in deinem Browser und wird mit deinem Passwort verschlüsselt gespeichert. Niemand – auch nicht der Node – kann ihn sehen oder wiederherstellen.</p>' +
+      '<form id="cForm" style="display:grid;gap:8px">' + pwField('cPw', 'Passwort (mind. 10 Zeichen)', 'new-password') + pwField('cPw2', 'Passwort wiederholen', 'new-password') +
+      '<button class="btn" id="cBtn" type="submit">Wallet erzeugen</button><div class="err" id="cMsg"></div></form></div>' +
+      '<div class="card"><h2>📥 Wallet importieren</h2><p class="small dim" style="margin-bottom:10px">Eine Sicherung aus diesem Explorer oder eine <span class="mono">wallet.json</span> von rj-cli.</p>' +
+      '<form id="iForm" style="display:grid;gap:8px"><input type="file" id="iFile" accept=".json,application/json" class="small">' + pwField('iPw', 'Passwort (der Sicherung bzw. neues)', 'current-password') +
+      '<button class="btn" type="submit">Importieren</button><div class="err" id="iMsg"></div></form></div></div>';
+    $('cForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var pw = $('cPw').value, m = $('cMsg');
+      if (pw.length < 10) { m.textContent = 'Passwort zu kurz (mind. 10 Zeichen).'; return; }
+      if (pw !== $('cPw2').value) { m.textContent = 'Passwörter stimmen nicht überein.'; return; }
+      $('cBtn').disabled = true; m.className = 'err ok'; m.textContent = 'Erzeuge Schlüssel…';
+      var seed = crypto.getRandomValues(new Uint8Array(32)), kp = RJPQ.keygen(seed);
+      addrOf(kp.publicKey).then(function (addr) {
+        return seal(seed, pw, 'seed', kp.publicKey, addr).then(function (o) {
+          wSave(o); W = { pk: kp.publicKey, sk: kp.secretKey, seed: seed, address: addr };
+          download('rj-wallet-' + addr.slice(2, 10) + '-sicherung.json', o);
+          route();
+        });
+      }).catch(function (e2) { m.className = 'err'; m.textContent = e2.message; $('cBtn').disabled = false; });
+    });
+    $('iForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = $('iFile').files[0], pw = $('iPw').value, m = $('iMsg');
+      m.className = 'err'; m.textContent = '';
+      if (!f) { m.textContent = 'Bitte eine Datei wählen.'; return; }
+      if (pw.length < 10) { m.textContent = 'Passwort zu kurz (mind. 10 Zeichen).'; return; }
+      f.text().then(function (txt) {
+        var j = JSON.parse(txt);
+        if (j.app === 'rj-chain-wallet' && j.ct) {
+          return open_(j, pw).then(function (w) { return addrOf(w.pk).then(function (a) { if (a !== j.address) throw new Error('Sicherung beschädigt'); wSave(j); W = w; }); });
+        }
+        if (j.public_key && j.secret_key) {
+          var pk = unhex(j.public_key), sk = unhex(j.secret_key);
+          if (pk.length === 1312 && sk.length === 32) {
+            // neues rj-cli-Format: 32-Byte-Seed
+            var ks = RJPQ.keygen(sk);
+            if (hex(ks.publicKey) !== hex(pk)) throw new Error('Schlüssel passen nicht zusammen');
+            return addrOf(pk).then(function (a) { return seal(sk, pw, 'seed', pk, a).then(function (o) { wSave(o); W = { pk: pk, sk: ks.secretKey, seed: sk, address: a }; }); });
+          }
+          if (pk.length !== 1312 || sk.length !== 2560) throw new Error('Keine gültige ML-DSA-44-Wallet');
+          var probe = te.encode('rj-check');
+          if (!RJPQ.verify(RJPQ.sign(probe, sk), probe, pk)) throw new Error('Schlüssel passen nicht zusammen');
+          return addrOf(pk).then(function (a) { return seal(sk, pw, 'sk', pk, a).then(function (o) { wSave(o); W = { pk: pk, sk: sk, address: a }; }); });
+        }
+        throw new Error('Unbekanntes Dateiformat');
+      }).then(function () { route(); }).catch(function (e2) { m.textContent = e2.message || 'Import fehlgeschlagen'; });
+    });
+  }
+
+  function walletUnlock(o) {
+    view.innerHTML = '<div class="card" style="max-width:520px;margin:0 auto"><h2>🔒 Wallet entsperren</h2><div class="mono small dim" style="margin-bottom:10px">' + esc(o.address) + '</div>' +
+      '<form id="uForm" style="display:grid;gap:8px">' + pwField('uPw', 'Passwort', 'current-password') + '<button class="btn" id="uBtn" type="submit">Entsperren</button><div class="err" id="uMsg"></div></form>' +
+      '<p class="small dim" style="margin-top:10px">Nach 15 Minuten ohne Aktivität wird die Wallet automatisch gesperrt.</p></div>';
+    $('uPw').focus();
+    $('uForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      $('uBtn').disabled = true; $('uMsg').textContent = '';
+      open_(o, $('uPw').value).then(function (w) { W = w; route(); }).catch(function (e2) { $('uMsg').textContent = e2.message; $('uBtn').disabled = false; });
+    });
+  }
+
+  // ---------- Über ----------
+  function about() {
+    rpc('getChainInfo').then(function (i) {
+      return rpc('verifyChain').then(function (v) { return [i, v]; });
+    }).then(function (r) {
+      var i = r[0], v = r[1];
+      view.innerHTML = '<div class="card"><h2>ℹ️ Über RJ Chain</h2><dl class="kv">' +
+        '<dt>Netz</dt><dd>' + esc(i.chainId) + '</dd>' +
+        '<dt>Münze</dt><dd>RJC</dd>' +
+        '<dt>Genesis-Hash</dt><dd class="mono">' + esc(i.genesisHash) + '</dd>' +
+        '<dt>Konsens</dt><dd>Proof of Authority – Blöcke erzeugen nur freigegebene Validatoren</dd>' +
+        '<dt>Validatoren</dt><dd>' + i.authorities.map(aLink).join('<br>') + '</dd>' +
+        '<dt>Signaturen</dt><dd>ML-DSA-44 (NIST-Standard FIPS 204, Post-Quanten)</dd>' +
+        '<dt>Hash</dt><dd>SHA-512</dd>' +
+        '<dt>Kettenprüfung</dt><dd>' + (v.valid ? '<span class="ok">✅ gültig – ' + fmt(v.verifiedHeight) + ' Blöcke geprüft</span>' : '<span class="out">❌ ' + esc(v.error) + '</span>') + '</dd>' +
+        '<dt>Version</dt><dd>' + esc(i.version) + '</dd>' +
+        '</dl><div class="notice"><b>Testnetz:</b> Dieses Netz läuft lokal auf einem Rechner mit einem Validator. Test-RJC haben keinen Wert. Für ein echtes Netz kommen noch mehrere unabhängige Validatoren, eine Sicherheitsprüfung und die rechtlichen Schritte (MiCA-Whitepaper) dazu.</div></div>';
+    }).catch(fail);
+  }
+
+  // ---------- Suche & Routing ----------
+  $('searchForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var q = $('q').value.trim(), err = $('searchErr');
+    err.textContent = '';
+    if (!q) return;
+    if (/^RJ[0-9a-fA-F]{64}$/.test(q)) location.hash = '#/address/' + q;
+    else if (/^\d+$/.test(q)) location.hash = '#/block/' + q;
+    else if (/^(0x)?[0-9a-fA-F]{64,128}$/.test(q)) location.hash = '#/tx/' + q.replace(/^0x/, '');
+    else err.textContent = 'Nicht erkannt. Erwartet: Adresse (RJ + 64 Hex), Blockhöhe oder Hash.';
+  });
+
+  function route() {
+    clearTimeout(timer); timer = null;
+    var parts = (location.hash || '#/').slice(2).split('/');
+    var p = parts[0], arg = decodeURIComponent(parts.slice(1).join('/'));
+    if (p === '' || p === 'home') { if (!view.firstChild || view.dataset.p !== 'home') loading(); view.dataset.p = 'home'; home(); timer = setTimeout(route, 5000); return; }
+    view.dataset.p = p; loading();
+    if (p === 'block') block(arg);
+    else if (p === 'tx') tx(arg);
+    else if (p === 'record') record(arg);
+    else if (p === 'address') address(arg);
+    else if (p === 'faucet') faucet(arg);
+    else if (p === 'wallet') wallet();
+    else if (p === 'about') about();
+    else home();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>
