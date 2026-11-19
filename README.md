@@ -55,8 +55,20 @@ For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain
 ### Keep secret
 `node_key.json` (in the data folder) and every `*wallet*.json` file contain private keys. File mode 600, back them up, never share or commit them.
 
+### Running a public node
+RPC listens on `127.0.0.1` by default. To serve it publicly, put a reverse proxy (nginx, Caddy, Cloudflare Tunnel) in front and set:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RJ_CHAIN_HOSTS` | – | public host names allowed in the `Host` header, e.g. `testnet.example.org` (DNS-rebinding protection) |
+| `RJ_TRUST_PROXY` | off | `1` = take the client IP from `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
+| `RJ_RPC_RATE` | `20` | requests per second per IP (`0` = off) |
+| `RJ_RPC_BURST` | `100` | short burst per IP |
+| `RJ_FAUCET_IP_COOLDOWN` | `3600` | seconds between faucet payouts per IP (plus 1 per address per hour, max. 10 per minute) |
+
+Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In Docker all clients arrive from the bridge address – use a proxy and `RJ_TRUST_PROXY=1` there.
+
 ### Security notes
-- RPC listens on `127.0.0.1` by default. If you expose it publicly, put it behind a reverse proxy with rate limiting.
 - Always check the genesis hash (`--expect-hash`) – a different genesis means a different network.
 
 ## License
