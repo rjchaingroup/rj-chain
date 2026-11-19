@@ -8,4 +8,4 @@ pub use block::Block;
 pub use chain::Blockchain;
 pub use genesis::{Allocation, GenesisConfig, PubKey};
 pub use record::Record;
-pub use transaction::Transaction;
+pub use transaction::{valid_symbol, Transaction, TxAction};

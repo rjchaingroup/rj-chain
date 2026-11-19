@@ -82,6 +82,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
   <div class="nav">
     <a href="#/">⛓ Explorer</a>
     <a href="#/faucet">🚰 Faucet</a>
+    <a href="#/tokens">🪙 Tokens</a>
     <a href="#/wallet">👛 Wallet</a>
     <a href="#/about">ℹ️ Über</a>
   </div>
@@ -124,6 +125,43 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var p = s.split('.');
     return BigInt(p[0] || '0') * 10n ** BigInt(DEC) + BigInt((p[1] || '').padEnd(DEC, '0'));
   }
+  // Token-Mengen: kleinste Einheit ↔ Anzeige mit `dec` Nachkommastellen
+  function tokv(x, dec) {
+    var v = units(x), d = Number(dec || 0); if (!d) return v.toLocaleString('de-DE');
+    var sc = 10n ** BigInt(d), i = v / sc, f = (v % sc).toString().padStart(d, '0').replace(/0+$/, '');
+    return i.toLocaleString('de-DE') + (f ? ',' + f : '');
+  }
+  function parseTok(str, dec) {
+    var s = String(str || '').trim().replace(/\./g, '').replace(',', '.'), d = Number(dec || 0);
+    if (!/^\d+(\.\d+)?$/.test(s)) return null;
+    var p = s.split('.'), f = p[1] || '';
+    if (f.length > d) return null;
+    return BigInt(p[0]) * (10n ** BigInt(d)) + BigInt((f + '0'.repeat(d)).slice(0, d) || '0');
+  }
+  var TOKDEC = {};   // Symbol → Nachkommastellen (Zwischenspeicher)
+  function tokLink(sym) { return '<a href="#/token/' + esc(sym) + '"><b>' + esc(sym) + '</b></a>'; }
+  var ACT = { token_create: '🪙 Token angelegt', token_transfer: '🪙 Token gesendet', token_mint: '➕ nachgeprägt', token_burn: '🔥 verbrannt' };
+  // Betrag einer Transaktion als Text (RJC oder Token)
+  function txAmount(t) {
+    var a = t.action;
+    if (!a) return rjv(t.amount) + ' RJC';
+    var d = TOKDEC[a.symbol] != null ? TOKDEC[a.symbol] : (a.decimals != null ? a.decimals : 0);
+    var q = a.type === 'token_create' ? a.supply : a.amount;
+    return tokv(q, d) + ' ' + esc(a.symbol);
+  }
+  // Gegenseite / Vorzeichen in Listen: Anlegen, Nachprägen, Verbrennen klar beschriften
+  function cpty(t, out) {
+    var a = t.action;
+    if (a && a.type !== 'token_transfer') return '<span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span>' + (a.type === 'token_mint' && t.from !== t.to ? ' → ' + aLink(rjA(t.to)) : '');
+    return out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from);
+  }
+  function sgn(t, out) {
+    var a = t.action;
+    if (a && a.type === 'token_burn') return '−';
+    if (a && (a.type === 'token_create' || a.type === 'token_mint')) return t.from === t.to || !out ? '+' : '';
+    return out ? '−' : '+';
+  }
+  function loadTokDec() { return rpc('getTokens').then(function (d) { (d.tokens || []).forEach(function (t) { TOKDEC[t.symbol] = t.decimals; }); return d.tokens || []; }).catch(function () { return []; }); }
   function short(s) { s = String(s || ''); return s.length > 22 ? s.slice(0, 10) + '…' + s.slice(-8) : s; }
   function ago(ts) {
     var d = Math.max(0, Math.floor(Date.now() / 1000 - ts));
@@ -193,7 +231,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
 
   // ---------- Block ----------
   function block(h) {
-    rpc('getBlock', { height: Number(h) }).then(function (b) {
+    loadTokDec().then(function () { return rpc('getBlock', { height: Number(h) }); }).then(function (b) {
       var txs = b.transactions || [], recs = b.records || [];
       var html = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>⛓ Block #' + fmt(b.height) + (b.height === 0 ? ' <span class="chip orange">Genesis</span>' : '') + '</h2><dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(b.hash) + '</dd>' +
@@ -207,7 +245,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       if (txs.length) {
         html += '<div class="card"><h2>💸 Transaktionen</h2><div class="tbl-wrap"><table><thead><tr><th>Von</th><th>An</th><th class="num">Betrag</th><th class="num">Gebühr</th></tr></thead><tbody>' +
           txs.map(function (t) {
-            return '<tr><td>' + aLink(rjA(t.from)) + '</td><td>' + aLink(rjA(t.to)) + '</td><td class="num">' + rjc(t.amount) + '</td><td class="num dim">' + rjv(t.fee) + '</td></tr>';
+            return '<tr><td>' + aLink(rjA(t.from)) + '</td><td>' + aLink(rjA(t.to)) + '</td><td class="num">' + txAmount(t) + '</td><td class="num dim">' + rjv(t.fee) + '</td></tr>';
           }).join('') + '</tbody></table></div></div>';
       }
       if (recs.length) {
@@ -222,13 +260,19 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
 
   // ---------- Transaktion ----------
   function tx(h) {
-    rpc('getTransaction', { hash: h }).then(function (t) {
+    loadTokDec().then(function () { return rpc('getTransaction', { hash: h }); }).then(function (t) {
+      var a = t.action, extra = '';
+      if (a) {
+        extra = '<dt>Art</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
+          '<dt>' + (a.type === 'token_create' ? 'Anfangsmenge' : 'Menge') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
+          (a.type === 'token_create' ? '<dt>Nachkommastellen</dt><dd>' + esc(a.decimals) + '</dd><dt>Nachprägbar</dt><dd>' + (a.mintable ? 'ja' : 'nein') + '</dd>' : '');
+      }
       view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>💸 Transaktion ' + (t.blockHeight == null ? '<span class="chip orange">wartet auf Block</span>' : '<span class="chip green">bestätigt</span>') + '</h2><dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(t.hash) + '</dd>' +
         '<dt>Block</dt><dd>' + (t.blockHeight == null ? '–' : blkLink(t.blockHeight)) + '</dd>' +
         '<dt>Von</dt><dd><a class="mono" href="#/address/' + esc(t.from) + '">' + esc(t.from) + '</a></dd>' +
         '<dt>An</dt><dd><a class="mono" href="#/address/' + esc(t.to) + '">' + esc(t.to) + '</a></dd>' +
-        '<dt>Betrag</dt><dd><b>' + rjc(t.amount) + '</b></dd>' +
+        (a ? extra : '<dt>Betrag</dt><dd><b>' + rjc(t.amount) + '</b></dd>') +
         '<dt>Gebühr</dt><dd>' + rjc(t.fee) + '</dd>' +
         '<dt>Nonce</dt><dd>' + t.nonce + '</dd>' +
         '<dt>Zeit</dt><dd>' + when(t.timestamp) + '</dd>' +
@@ -263,20 +307,51 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
 
   // ---------- Adresse ----------
   function address(a) {
-    rpc('getAddressTxs', { address: a, limit: 100 }).then(function (d) {
+    loadTokDec().then(function () { return rpc('getAddressTxs', { address: a, limit: 100 }); }).then(function (d) {
+      var toks = (d.tokens || []).map(function (t) { return '<tr><td>' + tokLink(t.symbol) + '</td><td class="dim">' + esc(t.name) + '</td><td class="num">' + tokv(t.balance, t.decimals) + '</td></tr>'; }).join('');
       var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
-        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + (out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from)) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + (out ? '−' : '+') + rjv(t.amount) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
       }).join('');
       view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="card"><h2>👛 Adresse ' + tags + '</h2><div class="mono" style="margin-bottom:12px">' + esc(d.address) + '</div>' +
         '<div class="stats" style="grid-template-columns:repeat(3,1fr)">' + stat(rjv(d.balance), 'RJC Guthaben') + stat(fmt(d.nonce), 'Gesendete Tx') + stat(fmt(d.transactions.length), 'Tx angezeigt') + '</div></div>' +
-        '<div class="card"><h2>💸 Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">RJC</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Transaktionen.' + (d.balance ? '' : ' Hol dir Test-RJC im <a href="#/faucet">Faucet</a>.') + '</p>') + '</div>';
+        (toks ? '<div class="card"><h2>🪙 Tokens</h2><div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Name</th><th class="num">Guthaben</th></tr></thead><tbody>' + toks + '</tbody></table></div></div>' : '') +
+        '<div class="card"><h2>💸 Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">Betrag</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Transaktionen.' + (d.balance ? '' : ' Hol dir Test-RJC im <a href="#/faucet">Faucet</a>.') + '</p>') + '</div>';
       if (d.transactions.some(function (t) { return t.blockHeight == null; })) timer = setTimeout(function () { route(); }, 3000);
     }).catch(fail);
   }
 
   // ---------- Faucet ----------
+  // ---------- Tokens ----------
+  function tokens() {
+    Promise.all([loadTokDec(), rpc('getChainInfo')]).then(function (r) {
+      var list = r[0], ci = r[1];
+      var rows = list.map(function (t) {
+        return '<tr><td>' + tokLink(t.symbol) + '</td><td>' + esc(t.name) + '</td><td class="num">' + tokv(t.supply, t.decimals) + '</td><td class="num">' + fmt(t.holders) + '</td><td class="hide-s">' + aLink(rjA(t.owner)) + '</td><td>' + blkLink(t.created_height) + '</td></tr>';
+      }).join('');
+      view.innerHTML = '<div class="card"><h2>🪙 Tokens auf RJ Chain <span class="chip">' + fmt(list.length) + '</span></h2>' +
+        '<p class="small dim" style="margin-bottom:10px">Jeder kann einen eigenen Token anlegen (Wallet → „Token anlegen“). Das kostet einmalig ' + rjv(ci.tokenCreateFee) + ' RJC Gebühr; jedes Symbol gibt es nur einmal.</p>' +
+        (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Symbol</th><th>Name</th><th class="num">Menge</th><th class="num">Inhaber</th><th class="hide-s">Ersteller</th><th>Seit Block</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine Tokens.</p>') + '</div>';
+    }).catch(fail);
+  }
+  function token(sym) {
+    rpc('getToken', { symbol: sym }).then(function (t) {
+      TOKDEC[t.symbol] = t.decimals;
+      var hold = (t.topHolders || []).map(function (h) {
+        var share = units(t.supply) > 0n ? Number(units(h.balance) * 10000n / units(t.supply)) / 100 : 0;
+        return '<tr><td>' + aLink(h.address) + '</td><td class="num">' + tokv(h.balance, t.decimals) + '</td><td class="num dim">' + share.toLocaleString('de-DE') + ' %</td></tr>';
+      }).join('');
+      view.innerHTML = '<a class="back" href="#/tokens">← Tokens</a><div class="card"><h2>🪙 ' + esc(t.symbol) + ' <span class="chip">' + esc(t.name) + '</span>' + (t.mintable ? '<span class="chip orange">nachprägbar</span>' : '<span class="chip green">feste Menge</span>') + '</h2><dl class="kv">' +
+        '<dt>Menge im Umlauf</dt><dd><b>' + tokv(t.supply, t.decimals) + ' ' + esc(t.symbol) + '</b></dd>' +
+        '<dt>Nachkommastellen</dt><dd>' + esc(t.decimals) + '</dd>' +
+        '<dt>Inhaber</dt><dd>' + fmt(t.holders) + '</dd>' +
+        '<dt>Ersteller</dt><dd><a class="mono" href="#/address/' + esc(rjA(t.owner)) + '">' + esc(rjA(t.owner)) + '</a></dd>' +
+        '<dt>Angelegt in Block</dt><dd>' + blkLink(t.created_height) + '</dd></dl></div>' +
+        '<div class="card"><h2>🏆 Größte Inhaber</h2>' + (hold ? '<div class="tbl-wrap"><table><thead><tr><th>Adresse</th><th class="num">Guthaben</th><th class="num">Anteil</th></tr></thead><tbody>' + hold + '</tbody></table></div>' : '<p class="dim">Niemand hält diesen Token.</p>') + '</div>';
+    }).catch(function (e) { view.innerHTML = '<div class="card"><h2>Token nicht gefunden</h2><p class="dim">' + esc(e.message) + '</p></div>'; });
+  }
+
   function faucet(pre) {
     rpc('getFaucetInfo').then(function (f) {
       if (!f.enabled) {
@@ -351,6 +426,28 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
     return out;
   }
+  // Token-Transaktion: Präfix RJ-TOKEN-v1 + feste Felder (wie Transaction::signable_data im Node)
+  function tokSignable(t) {
+    var parts = [], n = 0, a = t.action;
+    function str(s) { var b = te.encode(s); u64(BigInt(b.length)); parts.push(b); n += b.length; }
+    function u64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function i64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigInt64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function u8(v) { parts.push(new Uint8Array([v & 255])); n += 1; }
+    function raw(b) { parts.push(b); n += b.length; }
+    var create = a.type === 'token_create';
+    str('RJ-TOKEN-v1'); str(t.chain_id); raw(unhex(t.from)); raw(unhex(t.to)); u64(t.amount); u64(t.fee); u64(t.nonce); i64(t.timestamp);
+    str(a.type); str(a.symbol); str(create ? a.name : ''); u8(create ? a.decimals : 0); u64(create ? a.supply : a.amount); u8(create && a.mintable ? 1 : 0);
+    var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
+    return out;
+  }
+  function sendToken(ci, to, action, fee) {
+    return rpc('getNonce', { address: W.address }).then(function (nv) {
+      var t = { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: '0', fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action };
+      var sig = RJPQ.sign(tokSignable(t), W.sk);
+      t.signature = hex(sig); t.public_key = hex(W.pk);
+      return rpc('sendRawTransaction', { tx: t });
+    });
+  }
   function pwField(id, ph, auto) { return '<input class="inp" type="password" id="' + id + '" placeholder="' + ph + '" autocomplete="' + auto + '" style="font-family:inherit">'; }
 
   function wallet() {
@@ -359,11 +456,13 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     if (!o) return walletSetup();
     if (!W) return walletUnlock(o);
     touch();
-    Promise.all([rpc('getAddressTxs', { address: W.address, limit: 25 }), rpc('getChainInfo')]).then(function (r) {
+    Promise.all([rpc('getAddressTxs', { address: W.address, limit: 25 }), rpc('getChainInfo'), loadTokDec()]).then(function (r) {
       var d = r[0], ci = r[1];
+      var myToks = (d.tokens || []).map(function (t) { return '<tr><td>' + tokLink(t.symbol) + '</td><td class="num">' + tokv(t.balance, t.decimals) + '</td></tr>'; }).join('');
+      var tokOpts = (d.tokens || []).map(function (t) { return '<option value="' + esc(t.symbol) + '" data-dec="' + esc(t.decimals) + '">' + esc(t.symbol) + ' (' + tokv(t.balance, t.decimals) + ')</option>'; }).join('');
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
-        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + (out ? '<span class="out">↑ an</span> ' + aLink(t.to) : '<span class="in">↓ von</span> ' + aLink(t.from)) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + (out ? '−' : '+') + rjv(t.amount) + '</td><td>' + txLink(t.hash) + '</td></tr>';
+        return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">wartet</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
       }).join('');
       view.innerHTML = '<div class="card"><h2>👛 Meine Wallet <span class="chip green">entsperrt</span><span style="flex:1"></span><button class="btn" id="wLock" style="padding:6px 12px;background:var(--bg3);color:var(--text)">🔒 Sperren</button></h2>' +
         '<div class="small dim">Adresse</div><div class="row"><span class="mono" id="wAddr">' + esc(W.address) + '</span><button class="btn" id="wCopy" style="padding:5px 10px;font-size:.78em">Kopieren</button></div>' +
@@ -374,6 +473,16 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
         '<div class="row"><input class="inp" id="sAmt" placeholder="Betrag in RJC, z. B. 12,5" inputmode="decimal" style="font-family:inherit"><input class="inp" id="sFee" value="0,0001" inputmode="decimal" title="Gebühr in RJC" style="max-width:150px;font-family:inherit"></div>' +
         '<div class="small dim">Gebühr in RJC (mindestens ' + rjv(ci.minFee) + '). Sie geht an den Validator, der den Block erzeugt.</div>' +
         '<button class="btn" id="sBtn" type="submit">Prüfen &amp; senden</button><div class="err" id="sMsg"></div></form></div>' +
+        '<div class="grid2"><div class="card"><h2>🪙 Meine Tokens</h2>' + (myToks ? '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th class="num">Guthaben</th></tr></thead><tbody>' + myToks + '</tbody></table></div>' : '<p class="dim small">Noch keine Tokens.</p>') +
+        (tokOpts ? '<h2 style="margin-top:14px">📤 Token senden</h2><form id="tForm" autocomplete="off" style="display:grid;gap:8px"><select class="inp" id="tSym" style="font-family:inherit">' + tokOpts + '</select>' +
+          '<input class="inp" id="tTo" placeholder="Empfänger (RJ…)" spellcheck="false"><div class="row"><input class="inp" id="tAmt" placeholder="Menge" inputmode="decimal" style="font-family:inherit"><input class="inp" id="tFee" value="0,0001" inputmode="decimal" title="Gebühr in RJC" style="max-width:150px;font-family:inherit"></div>' +
+          '<button class="btn" id="tBtn" type="submit">Token senden</button><div class="err" id="tMsg"></div></form>' : '') + '</div>' +
+        '<div class="card"><h2>✨ Token anlegen</h2><form id="kForm" autocomplete="off" style="display:grid;gap:8px">' +
+        '<div class="row"><input class="inp" id="kSym" placeholder="Symbol, z. B. GOLD" maxlength="10" spellcheck="false" style="max-width:170px;text-transform:uppercase"><input class="inp" id="kName" placeholder="Name, z. B. RJ Gold Token" maxlength="40" style="font-family:inherit"></div>' +
+        '<div class="row"><input class="inp" id="kSup" placeholder="Anfangsmenge" inputmode="decimal" style="font-family:inherit"><input class="inp" id="kDec" type="number" min="0" max="18" value="8" title="Nachkommastellen" style="max-width:110px"></div>' +
+        '<label class="small"><input type="checkbox" id="kMint"> später nachprägbar (nur durch mich)</label>' +
+        '<div class="small dim">Kostet ' + rjv(ci.tokenCreateFee) + ' RJC Gebühr. Symbol: 2–10 Zeichen A–Z/0–9, nicht „RJC“, jedes Symbol nur einmal.</div>' +
+        '<button class="btn" id="kBtn" type="submit">Token anlegen</button><div class="err" id="kMsg"></div></form></div></div>' +
         '<div class="card"><h2>💸 Letzte Transaktionen</h2>' + (rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Zeit</th><th>Gegenseite</th><th class="num">RJC</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">Noch keine.</p>') + '</div>' +
         '<div class="card"><h2>🔐 Sicherung</h2><p class="small dim" style="margin-bottom:10px">Die Wallet liegt nur in diesem Browser. Lade eine Sicherung herunter – sonst ist das Guthaben weg, wenn der Browser-Speicher gelöscht wird.</p>' +
         '<div class="row"><button class="btn" id="wBackup">⬇ Sicherung (verschlüsselt)</button><button class="btn" id="wExport" style="background:var(--bg3);color:var(--text)">Für rj-cli exportieren (unverschlüsselt)</button><button class="btn" id="wDelete" style="background:transparent;color:var(--red);border:1px solid var(--red)">Wallet aus Browser löschen</button></div></div>';
@@ -389,6 +498,8 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
         if (t === 'LÖSCHEN') { localStorage.removeItem(WKEY); W = null; route(); }
       };
       $('sForm').addEventListener('submit', function (e) { e.preventDefault(); walletSend(ci); });
+      if ($('tForm')) $('tForm').addEventListener('submit', function (e) { e.preventDefault(); walletTokenSend(ci); });
+      $('kForm').addEventListener('submit', function (e) { e.preventDefault(); walletTokenCreate(ci); });
     }).catch(fail);
   }
 
@@ -411,6 +522,42 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
       m.className = 'err ok'; m.innerHTML = '✅ Gesendet – wird im nächsten Block bestätigt. Tx: ' + txLink(r.txHash);
       $('sAmt').value = ''; b.disabled = false;
       setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
+    }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
+  }
+
+  function walletTokenSend(ci) {
+    touch();
+    var opt = $('tSym').selectedOptions[0], sym = opt.value, dec = Number(opt.dataset.dec);
+    var to = $('tTo').value.trim(), amt = parseTok($('tAmt').value, dec), fee = parseRjc($('tFee').value), m = $('tMsg'), b = $('tBtn');
+    m.className = 'err'; m.textContent = '';
+    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Ungültige Empfänger-Adresse (RJ + 64 Hex-Zeichen).'; return; }
+    if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'An die eigene Adresse senden geht nicht.'; return; }
+    if (amt === null || amt <= 0n) { m.textContent = 'Ungültige Menge (höchstens ' + dec + ' Nachkommastellen).'; return; }
+    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Gebühr zu niedrig – mindestens ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (!confirm('Token senden bestätigen\n\nAn: ' + to + '\nMenge: ' + tokv(amt, dec) + ' ' + sym + '\nGebühr: ' + rjv(fee) + ' RJC\n\nKann nicht rückgängig gemacht werden.')) return;
+    b.disabled = true; m.textContent = 'Signiere…';
+    sendToken(ci, to, { type: 'token_transfer', symbol: sym, amount: amt.toString() }, fee).then(function (r) {
+      m.className = 'err ok'; m.innerHTML = '✅ Gesendet – wird im nächsten Block bestätigt. Tx: ' + txLink(r.txHash);
+      $('tAmt').value = ''; b.disabled = false;
+      setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
+    }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
+  }
+  function walletTokenCreate(ci) {
+    touch();
+    var sym = $('kSym').value.trim().toUpperCase(), name = $('kName').value.trim(), dec = Number($('kDec').value), mint = $('kMint').checked;
+    var m = $('kMsg'), b = $('kBtn'), fee = units(ci.tokenCreateFee);
+    m.className = 'err'; m.textContent = '';
+    if (!/^[A-Z][A-Z0-9]{1,9}$/.test(sym) || sym === 'RJC') { m.textContent = 'Symbol: 2–10 Zeichen A–Z/0–9, beginnt mit Buchstabe, nicht RJC.'; return; }
+    if (!name || name.length > 40) { m.textContent = 'Name: 1–40 Zeichen.'; return; }
+    if (!(dec >= 0 && dec <= 18 && Math.floor(dec) === dec)) { m.textContent = 'Nachkommastellen: 0–18.'; return; }
+    var sup = parseTok($('kSup').value || '0', dec);
+    if (sup === null) { m.textContent = 'Ungültige Anfangsmenge (höchstens ' + dec + ' Nachkommastellen).'; return; }
+    if (sup === 0n && !mint) { m.textContent = 'Ohne Anfangsmenge muss der Token nachprägbar sein.'; return; }
+    if (!confirm('Token anlegen\n\n' + sym + ' – ' + name + '\nMenge: ' + tokv(sup, dec) + (mint ? ' (nachprägbar)' : ' (fest)') + '\nGebühr: ' + rjv(fee) + ' RJC')) return;
+    b.disabled = true; m.textContent = 'Signiere…';
+    sendToken(ci, W.address, { type: 'token_create', symbol: sym, name: name, decimals: dec, supply: sup.toString(), mintable: mint }, fee).then(function (r) {
+      m.className = 'err ok'; m.innerHTML = '✅ ' + esc(sym) + ' wird im nächsten Block angelegt. Tx: ' + txLink(r.txHash);
+      b.disabled = false; setTimeout(function () { if (view.dataset.p === 'wallet') route(); }, 6000);
     }).catch(function (e) { m.className = 'err'; m.textContent = e.message; b.disabled = false; });
   }
 
@@ -522,6 +669,8 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
     else if (p === 'address') address(arg);
     else if (p === 'faucet') faucet(arg);
     else if (p === 'wallet') wallet();
+    else if (p === 'tokens') tokens();
+    else if (p === 'token') token(arg);
     else if (p === 'about') about();
     else home();
     window.scrollTo(0, 0);

@@ -1,8 +1,10 @@
 use super::genesis::GenesisConfig;
-use super::{Block, Record, Transaction};
+use super::{Block, Record, Transaction, TxAction};
+use super::transaction::MAX_TOKEN_SUPPLY;
 use crate::consensus;
 use crate::crypto::{public_key_to_address, KeyPair};
 use crate::{Address, Hash, RJError, Result};
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// Wie weit ein Block-Zeitstempel in der Zukunft liegen darf (Sekunden)
@@ -13,10 +15,36 @@ pub const MAX_RECORDS_PER_BLOCK: usize = 2000;
 /// Fundstelle eines Eintrags: (Blockhöhe, Index im Block)
 pub type Location = (u64, usize);
 
+/// Ein Token auf RJ Chain
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TokenInfo {
+    pub symbol: String,
+    pub name: String,
+    pub decimals: u8,
+    #[serde(with = "crate::hexaddr")]
+    pub owner: Address,
+    pub mintable: bool,
+    /// aktuelle Gesamtmenge (Anfangsmenge + nachgeprägt − verbrannt)
+    #[serde(with = "crate::u64str")]
+    pub supply: u64,
+    pub created_height: u64,
+}
+
+/// Veränderlicher Zustand, auf den Transaktionen angewendet werden
+#[derive(Clone, Default)]
+pub struct Ledger {
+    pub balances: HashMap<Address, u64>,
+    pub nonces: HashMap<Address, u64>,
+    pub tokens: HashMap<String, TokenInfo>,
+    pub token_balances: HashMap<(String, Address), u64>,
+}
+
 pub struct Blockchain {
     pub blocks: Vec<Block>,
     pub balances: HashMap<Address, u64>,
     pub nonces: HashMap<Address, u64>,
+    pub tokens: HashMap<String, TokenInfo>,
+    pub token_balances: HashMap<(String, Address), u64>,
     pub genesis: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
@@ -40,6 +68,8 @@ impl Blockchain {
             blocks: vec![genesis],
             balances,
             nonces: HashMap::new(),
+            tokens: HashMap::new(),
+            token_balances: HashMap::new(),
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
@@ -67,6 +97,24 @@ impl Blockchain {
     pub fn get_nonce(&self, address: &Address) -> u64 {
         *self.nonces.get(address).unwrap_or(&0)
     }
+    pub fn get_token_balance(&self, symbol: &str, address: &Address) -> u64 {
+        *self.token_balances.get(&(symbol.to_string(), *address)).unwrap_or(&0)
+    }
+    /// Alle Token-Guthaben einer Adresse (Symbol, Menge), nach Symbol sortiert
+    pub fn token_balances_of(&self, address: &Address) -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = self.token_balances.iter()
+            .filter(|((_, a), amt)| a == address && **amt > 0)
+            .map(|((s, _), amt)| (s.clone(), *amt)).collect();
+        v.sort();
+        v
+    }
+    /// Zahl der Inhaber eines Tokens
+    pub fn token_holders(&self, symbol: &str) -> usize {
+        self.token_balances.iter().filter(|((s, _), amt)| s == symbol && **amt > 0).count()
+    }
+    fn ledger(&self) -> Ledger {
+        Ledger { balances: self.balances.clone(), nonces: self.nonces.clone(), tokens: self.tokens.clone(), token_balances: self.token_balances.clone() }
+    }
     pub fn total_supply(&self) -> u64 {
         self.balances.values().sum()
     }
@@ -82,40 +130,111 @@ impl Blockchain {
     }
 
     /// Wendet Transaktionen der Reihe nach auf einen Zustand an (für Prüfung und Auswahl).
-    /// Gibt die neuen Guthaben/Nonces zurück, ohne die Kette zu verändern.
-    fn simulate(&self, txs: &[Transaction], producer_addr: &Address) -> Result<(HashMap<Address, u64>, HashMap<Address, u64>)> {
-        let mut balances = self.balances.clone();
-        let mut nonces = self.nonces.clone();
+    /// Gibt den neuen Zustand zurück, ohne die Kette zu verändern.
+    fn simulate(&self, txs: &[Transaction], producer_addr: &Address, height: u64) -> Result<Ledger> {
+        let mut l = self.ledger();
         for tx in txs {
-            Self::apply_tx(&self.genesis, &mut balances, &mut nonces, tx, producer_addr)?;
+            Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height)?;
         }
-        Ok((balances, nonces))
+        Ok(l)
     }
 
-    fn apply_tx(g: &GenesisConfig, balances: &mut HashMap<Address, u64>, nonces: &mut HashMap<Address, u64>, tx: &Transaction, producer_addr: &Address) -> Result<()> {
+    fn add(map_val: u64, v: u64) -> Result<u64> {
+        map_val.checked_add(v).ok_or_else(|| RJError::InvalidTransaction("Balance overflow".into()))
+    }
+
+    fn apply_tx(g: &GenesisConfig, l: &mut Ledger, tx: &Transaction, producer_addr: &Address, height: u64) -> Result<()> {
+        let bad = |m: String| Err(RJError::InvalidTransaction(m));
         if tx.chain_id != g.chain_id {
-            return Err(RJError::InvalidTransaction(format!("Wrong chain id: expected {}, got {}", g.chain_id, tx.chain_id)));
+            return bad(format!("Wrong chain id: expected {}, got {}", g.chain_id, tx.chain_id));
         }
         if tx.fee < g.min_fee {
-            return Err(RJError::InvalidTransaction(format!("Fee below minimum ({})", g.min_fee)));
+            return bad(format!("Fee below minimum ({})", g.min_fee));
         }
-        let expected = *nonces.get(&tx.from).unwrap_or(&0);
+        if matches!(tx.action, TxAction::TokenCreate { .. }) && tx.fee < g.token_create_fee {
+            return bad(format!("Creating a token needs a fee of at least {}", g.token_create_fee));
+        }
+        let expected = *l.nonces.get(&tx.from).unwrap_or(&0);
         if tx.nonce != expected {
-            return Err(RJError::InvalidTransaction(format!("Invalid nonce: expected {}, got {}", expected, tx.nonce)));
+            return bad(format!("Invalid nonce: expected {}, got {}", expected, tx.nonce));
         }
+        // RJC: Betrag + Gebühr (bei Token-Aktionen ist der Betrag 0 → nur die Gebühr)
         let cost = tx.total_cost()?;
-        let bal = *balances.get(&tx.from).unwrap_or(&0);
+        let bal = *l.balances.get(&tx.from).unwrap_or(&0);
         if bal < cost {
-            return Err(RJError::InvalidTransaction("Insufficient balance".into()));
+            return bad("Insufficient balance".into());
         }
-        balances.insert(tx.from, bal - cost);
-        let to_bal = balances.get(&tx.to).copied().unwrap_or(0);
-        balances.insert(tx.to, to_bal.checked_add(tx.amount).ok_or_else(|| RJError::InvalidTransaction("Balance overflow".into()))?);
+        // Token-Teil zuerst prüfen und ausführen (auf einer Kopie der betroffenen Werte → alles oder nichts)
+        match &tx.action {
+            TxAction::Transfer => {}
+            TxAction::TokenCreate { symbol, name, decimals, supply, mintable } => {
+                if l.tokens.contains_key(symbol) {
+                    return bad(format!("Token {} already exists", symbol));
+                }
+                l.tokens.insert(symbol.clone(), TokenInfo {
+                    symbol: symbol.clone(), name: name.clone(), decimals: *decimals, owner: tx.from,
+                    mintable: *mintable, supply: *supply, created_height: height,
+                });
+                if *supply > 0 {
+                    l.token_balances.insert((symbol.clone(), tx.from), *supply);
+                }
+            }
+            TxAction::TokenTransfer { symbol, amount } => {
+                if !l.tokens.contains_key(symbol) {
+                    return bad(format!("Unknown token {}", symbol));
+                }
+                let kf = (symbol.clone(), tx.from);
+                let have = *l.token_balances.get(&kf).unwrap_or(&0);
+                if have < *amount {
+                    return bad(format!("Insufficient {} balance", symbol));
+                }
+                let kt = (symbol.clone(), tx.to);
+                let to_have = Self::add(*l.token_balances.get(&kt).unwrap_or(&0), *amount)?;
+                l.token_balances.insert(kf, have - amount);
+                l.token_balances.insert(kt, to_have);
+            }
+            TxAction::TokenMint { symbol, amount } => {
+                let t = match l.tokens.get(symbol) { Some(t) => t.clone(), None => return bad(format!("Unknown token {}", symbol)) };
+                if t.owner != tx.from {
+                    return bad(format!("Only the creator of {} may mint", symbol));
+                }
+                if !t.mintable {
+                    return bad(format!("Token {} is not mintable", symbol));
+                }
+                let new_supply = Self::add(t.supply, *amount)?;
+                if new_supply > MAX_TOKEN_SUPPLY {
+                    return bad(format!("Token {} would exceed the maximum supply", symbol));
+                }
+                let kt = (symbol.clone(), tx.to);
+                let to_have = Self::add(*l.token_balances.get(&kt).unwrap_or(&0), *amount)?;
+                l.token_balances.insert(kt, to_have);
+                l.tokens.get_mut(symbol).unwrap().supply = new_supply;
+            }
+            TxAction::TokenBurn { symbol, amount } => {
+                if !l.tokens.contains_key(symbol) {
+                    return bad(format!("Unknown token {}", symbol));
+                }
+                let kf = (symbol.clone(), tx.from);
+                let have = *l.token_balances.get(&kf).unwrap_or(&0);
+                if have < *amount {
+                    return bad(format!("Insufficient {} balance", symbol));
+                }
+                l.token_balances.insert(kf, have - amount);
+                let t = l.tokens.get_mut(symbol).unwrap();
+                t.supply -= amount;
+            }
+        }
+        // RJC bewegen
+        l.balances.insert(tx.from, bal - cost);
+        if tx.amount > 0 {
+            let to_bal = Self::add(l.balances.get(&tx.to).copied().unwrap_or(0), tx.amount)?;
+            l.balances.insert(tx.to, to_bal);
+        }
         if tx.fee > 0 {
-            let p = balances.get(producer_addr).copied().unwrap_or(0);
-            balances.insert(*producer_addr, p.checked_add(tx.fee).ok_or_else(|| RJError::InvalidTransaction("Balance overflow".into()))?);
+            let p = Self::add(l.balances.get(producer_addr).copied().unwrap_or(0), tx.fee)?;
+            l.balances.insert(*producer_addr, p);
         }
-        nonces.insert(tx.from, expected + 1);
+        l.nonces.insert(tx.from, expected + 1);
         Ok(())
     }
 
@@ -167,11 +286,13 @@ impl Blockchain {
             }
         }
         let producer_addr = public_key_to_address(&block.producer);
-        let (balances, nonces) = self.simulate(&block.transactions, &producer_addr)?;
+        let l = self.simulate(&block.transactions, &producer_addr, block.height)?;
 
         // Übernehmen
-        self.balances = balances;
-        self.nonces = nonces;
+        self.balances = l.balances;
+        self.nonces = l.nonces;
+        self.tokens = l.tokens;
+        self.token_balances = l.token_balances;
         for (i, tx) in block.transactions.iter().enumerate() {
             self.tx_index.insert(tx.hash(), (block.height, i));
         }
@@ -182,10 +303,29 @@ impl Blockchain {
         Ok(())
     }
 
+    /// Prüft eine einzelne Transaktion gegen den aktuellen Zustand (für den Wartebereich).
+    /// Sinnvoll nur, wenn ihre Nonce die nächste fällige des Absenders ist.
+    pub fn check_transaction(&self, tx: &Transaction) -> Result<()> {
+        tx.validate()?;
+        let mut l = Ledger { balances: HashMap::new(), nonces: HashMap::new(), tokens: HashMap::new(), token_balances: HashMap::new() };
+        // nur die betroffenen Einträge kopieren (statt des ganzen Zustands)
+        for a in [tx.from, tx.to] {
+            if let Some(b) = self.balances.get(&a) { l.balances.insert(a, *b); }
+            if let Some(n) = self.nonces.get(&a) { l.nonces.insert(a, *n); }
+        }
+        if let Some(sym) = tx.action.symbol() {
+            if let Some(t) = self.tokens.get(sym) { l.tokens.insert(sym.to_string(), t.clone()); }
+            for a in [tx.from, tx.to] {
+                if let Some(b) = self.token_balances.get(&(sym.to_string(), a)) { l.token_balances.insert((sym.to_string(), a), *b); }
+            }
+        }
+        Self::apply_tx(&self.genesis, &mut l, tx, &[0u8; 32], self.height() + 1)
+    }
+
     /// Wählt aus Kandidaten die Transaktionen, die nacheinander gültig sind (ungültige werden übersprungen)
     pub fn select_valid_transactions(&self, candidates: &[Transaction], producer_addr: &Address) -> Vec<Transaction> {
-        let mut balances = self.balances.clone();
-        let mut nonces = self.nonces.clone();
+        let mut ledger = self.ledger();
+        let height = self.height() + 1;
         let mut out = Vec::new();
         let mut sorted: Vec<&Transaction> = candidates.iter().collect();
         sorted.sort_by(|a, b| a.from.cmp(&b.from).then(a.nonce.cmp(&b.nonce)));
@@ -193,10 +333,9 @@ impl Blockchain {
             if out.len() >= MAX_TXS_PER_BLOCK || self.tx_index.contains_key(&tx.hash()) {
                 continue;
             }
-            let (mut b2, mut n2) = (balances.clone(), nonces.clone());
-            if tx.validate().is_ok() && Self::apply_tx(&self.genesis, &mut b2, &mut n2, tx, producer_addr).is_ok() {
-                balances = b2;
-                nonces = n2;
+            let mut l2 = ledger.clone();
+            if tx.validate().is_ok() && Self::apply_tx(&self.genesis, &mut l2, tx, producer_addr, height).is_ok() {
+                ledger = l2;
                 out.push(tx.clone());
             }
         }
@@ -237,7 +376,7 @@ mod tests {
         let auth = KeyPair::generate();
         let alice = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10,
             chain_id: "test".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -358,7 +497,7 @@ mod tests {
     fn test_slots_with_multiple_validators() {
         let (a, b) = (KeyPair::generate(), KeyPair::generate());
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 5, min_fee: 0,
+            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000,
             chain_id: "multi".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(a.public_key.clone()), PubKey(b.public_key.clone())],
@@ -389,5 +528,107 @@ mod tests {
         assert!(produce(&mut s, vec![cheap], vec![]).is_err(), "Gebühr zu niedrig");
         let ok = tx(&s.alice, [7u8; 32], 10, 5, 0);
         produce(&mut s, vec![ok], vec![]).unwrap();
+    }
+
+    // ── Tokens ──
+    fn ttx(kp: &KeyPair, to: Address, action: TxAction, fee: u64, nonce: u64) -> Transaction {
+        let from = public_key_to_address(&kp.public_key);
+        let mut t = Transaction::new_token("test", from, to, action, fee, nonce);
+        t.sign(kp).unwrap();
+        t
+    }
+    fn create(sym: &str, supply: u64, mintable: bool) -> TxAction {
+        TxAction::TokenCreate { symbol: sym.into(), name: format!("{} Token", sym), decimals: 6, supply, mintable }
+    }
+
+    #[test]
+    fn test_token_lifecycle() {
+        let mut s = setup();
+        let ak = s.alice.clone();
+        let alice = public_key_to_address(&s.alice.public_key);
+        let bob = [9u8; 32];
+        let producer = public_key_to_address(&s.auth.public_key);
+        produce(&mut s, vec![ttx(&ak, alice, create("USDT", 1_000_000, true), 10, 0)], vec![]).unwrap();
+        assert_eq!(s.chain.get_token_balance("USDT", &alice), 1_000_000);
+        assert_eq!(s.chain.tokens["USDT"].owner, alice);
+        assert_eq!(s.chain.tokens["USDT"].created_height, 1);
+        assert_eq!(s.chain.get_balance(&alice), 990, "create fee paid in RJC");
+        assert_eq!(s.chain.get_balance(&producer), 10);
+
+        let t1 = ttx(&ak, bob, TxAction::TokenTransfer { symbol: "USDT".into(), amount: 250_000 }, 1, 1);
+        let t2 = ttx(&ak, bob, TxAction::TokenMint { symbol: "USDT".into(), amount: 5_000 }, 1, 2);
+        let t3 = ttx(&ak, alice, TxAction::TokenBurn { symbol: "USDT".into(), amount: 50_000 }, 1, 3);
+        produce(&mut s, vec![t1, t2, t3], vec![]).unwrap();
+        assert_eq!(s.chain.get_token_balance("USDT", &alice), 700_000);
+        assert_eq!(s.chain.get_token_balance("USDT", &bob), 255_000);
+        assert_eq!(s.chain.tokens["USDT"].supply, 955_000, "1M + 5k minted - 50k burned");
+        assert_eq!(s.chain.token_holders("USDT"), 2);
+        assert_eq!(s.chain.token_balances_of(&bob), vec![("USDT".to_string(), 255_000)]);
+        assert_eq!(s.chain.total_supply(), 1000, "RJC supply unchanged");
+        // Neu aufbauen ergibt denselben Zustand
+        assert_eq!(s.chain.verify_all().unwrap(), 2);
+        let rebuilt = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+        assert_eq!(rebuilt.tokens, s.chain.tokens);
+        assert_eq!(rebuilt.token_balances, s.chain.token_balances);
+    }
+
+    #[test]
+    fn test_token_rules() {
+        let mut s = setup();
+        let ak = s.alice.clone();
+        let alice = public_key_to_address(&s.alice.public_key);
+        let mallory = KeyPair::generate();
+        let m_addr = public_key_to_address(&mallory.public_key);
+        // Gebühr unter der Token-Gebühr
+        assert!(produce(&mut s, vec![ttx(&ak, alice, create("ABC", 100, false), 9, 0)], vec![]).is_err());
+        produce(&mut s, vec![ttx(&ak, alice, create("ABC", 100, false), 10, 0), tx(&ak, m_addr, 50, 0, 1)], vec![]).unwrap();
+        // Symbol schon vergeben (auch für andere)
+        let dup = ttx(&mallory, m_addr, create("ABC", 1, false), 10, 0);
+        assert!(produce(&mut s, vec![dup], vec![]).is_err());
+        // Nicht nachprägbar / nicht Ersteller
+        assert!(produce(&mut s, vec![ttx(&ak, alice, TxAction::TokenMint { symbol: "ABC".into(), amount: 1 }, 0, 2)], vec![]).is_err());
+        assert!(produce(&mut s, vec![ttx(&mallory, m_addr, TxAction::TokenMint { symbol: "ABC".into(), amount: 1 }, 0, 0)], vec![]).is_err());
+        // Mehr senden/verbrennen als vorhanden, unbekannter Token
+        assert!(produce(&mut s, vec![ttx(&ak, m_addr, TxAction::TokenTransfer { symbol: "ABC".into(), amount: 101 }, 0, 2)], vec![]).is_err());
+        assert!(produce(&mut s, vec![ttx(&mallory, m_addr, TxAction::TokenBurn { symbol: "ABC".into(), amount: 1 }, 0, 0)], vec![]).is_err());
+        assert!(produce(&mut s, vec![ttx(&ak, m_addr, TxAction::TokenTransfer { symbol: "XYZ".into(), amount: 1 }, 0, 2)], vec![]).is_err());
+        // Doppeltes Ausgeben von Tokens im selben Block
+        let a = ttx(&ak, m_addr, TxAction::TokenTransfer { symbol: "ABC".into(), amount: 80 }, 0, 2);
+        let b = ttx(&ak, m_addr, TxAction::TokenTransfer { symbol: "ABC".into(), amount: 80 }, 0, 3);
+        assert!(produce(&mut s, vec![a.clone(), b.clone()], vec![]).is_err());
+        // Auswahl für einen Block überspringt die ungültige
+        let sel = s.chain.select_valid_transactions(&[a, b], &public_key_to_address(&s.auth.public_key));
+        assert_eq!(sel.len(), 1);
+        assert_eq!(s.chain.get_token_balance("ABC", &alice), 100, "nothing applied by failed blocks");
+    }
+
+    #[test]
+    fn test_token_tx_validation_and_signature() {
+        let s = setup();
+        let alice = public_key_to_address(&s.alice.public_key);
+        for bad in ["RJC", "A", "abc", "1AB", "TOOLONGSYMBOL", "AB-C"] {
+            assert!(ttx(&s.alice, alice, create(bad, 1, false), 0, 0).validate().is_err(), "{} must be rejected", bad);
+        }
+        assert!(ttx(&s.alice, alice, create("ZERO", 0, false), 0, 0).validate().is_err(), "no supply and not mintable");
+        assert!(ttx(&s.alice, [1u8; 32], create("OTHER", 1, false), 0, 0).validate().is_err(), "create must go to creator");
+        // RJC-Betrag bei Token-Aktion verboten
+        let mut t = Transaction::new_token("test", alice, [2u8; 32], TxAction::TokenTransfer { symbol: "ABC".into(), amount: 1 }, 0, 0);
+        t.amount = 5;
+        t.sign(&s.alice).unwrap();
+        assert!(t.validate().is_err());
+        // Aktion nach dem Signieren ändern → Signatur ungültig
+        let mut t = ttx(&s.alice, [2u8; 32], TxAction::TokenTransfer { symbol: "ABC".into(), amount: 1 }, 0, 0);
+        t.action = TxAction::TokenTransfer { symbol: "ABC".into(), amount: 1_000 };
+        assert!(t.validate().is_err());
+        // JSON: RJC-Überweisung ohne "action"-Feld (kompatibel), Token mit Typ
+        let plain = serde_json::to_value(tx(&s.alice, [2u8; 32], 1, 0, 0)).unwrap();
+        assert!(plain.get("action").is_none());
+        let tok = ttx(&s.alice, [2u8; 32], TxAction::TokenTransfer { symbol: "ABC".into(), amount: 7 }, 0, 0);
+        let j = serde_json::to_value(&tok).unwrap();
+        assert_eq!(j["action"]["type"], "token_transfer");
+        assert_eq!(j["action"]["amount"], "7");
+        let back: Transaction = serde_json::from_value(j).unwrap();
+        assert_eq!(back, tok);
+        assert!(back.validate().is_ok());
     }
 }

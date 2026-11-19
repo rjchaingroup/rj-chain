@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Baut rj-chain und startet eine Beobachter-Node für rj-testnet-1.
+# Baut rj-chain und startet eine Beobachter-Node für rj-testnet-2.
 # Nutzung: scripts/join-testnet.sh [DATENORDNER] [PEER-URL ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NET=networks/rj-testnet-1
-DATA="${1:-$HOME/.rj-chain/rj-testnet-1}"; shift || true
+NET=networks/rj-testnet-2
+DATA="${1:-$HOME/.rj-chain/rj-testnet-2}"; shift || true
 cargo build --release --locked
 BIN=./target/release/rj-chain
 if [ ! -f "$DATA/genesis.json" ]; then

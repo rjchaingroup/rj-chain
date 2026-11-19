@@ -1,6 +1,6 @@
 //! RJ Chain Wallet & Werkzeuge. Signiert immer lokal – der private Schlüssel verlässt den Rechner nie.
 use clap::{Parser, Subcommand};
-use rj_chain::blockchain::{Record, Transaction};
+use rj_chain::blockchain::{Record, Transaction, TxAction};
 use rj_chain::crypto::{address_to_string, public_key_to_address, string_to_address, KeyPair};
 use rj_chain::units::{format_rjc, parse_rjc};
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,90 @@ enum Commands {
     Block { height: u64 },
     /// Kette vom Node vollständig prüfen lassen
     Verify,
+    /// Alle Tokens auf der Kette
+    Tokens,
+    /// Token-Guthaben (Standard: eigene Adresse)
+    TokenBalance { address: Option<String> },
+    /// Neuen Token anlegen, z. B. token-create USDT "Tether USD" 1000000 --decimals 6
+    TokenCreate {
+        symbol: String,
+        name: String,
+        /// Anfangsmenge (in ganzen Token, Nachkommastellen nach --decimals)
+        supply: String,
+        #[arg(long, default_value_t = 8)]
+        decimals: u8,
+        /// darf später nachgeprägt werden
+        #[arg(long)]
+        mintable: bool,
+        /// Gebühr in RJC (Standard = Mindestgebühr der Kette)
+        #[arg(long)]
+        fee: Option<String>,
+    },
+    /// Token senden, z. B. token-send USDT RJabc… 25.5
+    TokenSend {
+        symbol: String,
+        to: String,
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Nachprägen (nur Ersteller, nur wenn mintable)
+    TokenMint {
+        symbol: String,
+        amount: String,
+        /// Empfänger (Standard: eigene Adresse)
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Eigene Token vernichten
+    TokenBurn {
+        symbol: String,
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+}
+
+/// "12.5" mit `dec` Nachkommastellen → kleinste Einheit
+fn parse_units(s: &str, dec: u8) -> Option<u64> {
+    let s = s.trim();
+    let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+    if int.is_empty() && frac.is_empty() || frac.len() > dec as usize || !int.chars().all(|c| c.is_ascii_digit()) || !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let scale = 10u64.checked_pow(dec as u32)?;
+    let i: u64 = if int.is_empty() { 0 } else { int.parse().ok()? };
+    let f: u64 = if frac.is_empty() { 0 } else { format!("{:0<width$}", frac, width = dec as usize).parse().ok()? };
+    i.checked_mul(scale)?.checked_add(f)
+}
+fn format_units(v: u64, dec: u8) -> String {
+    if dec == 0 {
+        return v.to_string();
+    }
+    let scale = 10u64.pow(dec as u32);
+    let frac = format!("{:0width$}", v % scale, width = dec as usize);
+    let frac = frac.trim_end_matches('0');
+    if frac.is_empty() { (v / scale).to_string() } else { format!("{}.{}", v / scale, frac) }
+}
+
+/// Token-Transaktion bauen, signieren und einreichen
+async fn submit_token(rpc: &str, kp: &KeyPair, to: [u8; 32], action: TxAction, fee: u64) -> Result<Value, String> {
+    let from = public_key_to_address(&kp.public_key);
+    let info = call(rpc, "getChainInfo", json!({})).await?;
+    let chain_id = info["chainId"].as_str().unwrap_or("").to_string();
+    let n = call(rpc, "getNonce", json!({ "address": address_to_string(&from) })).await?;
+    let nonce = n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).unwrap_or(0);
+    let mut tx = Transaction::new_token(&chain_id, from, to, action, fee, nonce);
+    tx.sign(kp).map_err(|e| e.to_string())?;
+    tx.validate().map_err(|e| e.to_string())?;
+    call(rpc, "sendRawTransaction", json!({ "tx": tx })).await
+}
+
+async fn token_decimals(rpc: &str, symbol: &str) -> Result<u8, String> {
+    let t = call(rpc, "getToken", json!({ "symbol": symbol })).await?;
+    Ok(t["decimals"].as_u64().unwrap_or(0) as u8)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,6 +254,98 @@ async fn run(cli: Cli) -> i32 {
         Commands::Info => call(rpc, "getChainInfo", json!({})).await.map(|v| print(&v)),
         Commands::Block { height } => call(rpc, "getBlock", json!({ "height": height })).await.map(|v| print(&v)),
         Commands::Verify => call(rpc, "verifyChain", json!({})).await.map(|v| print(&v)),
+        Commands::Tokens => call(rpc, "getTokens", json!({})).await.map(|v| {
+            let list = v["tokens"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("Noch keine Tokens.");
+            }
+            for t in list {
+                let dec = t["decimals"].as_u64().unwrap_or(0) as u8;
+                let sup: u64 = t["supply"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
+                println!("{:<10} {:<28} Menge {:>22}  Inhaber {:>4}{}", t["symbol"].as_str().unwrap_or(""), t["name"].as_str().unwrap_or(""),
+                    format_units(sup, dec), t["holders"], if t["mintable"].as_bool() == Some(true) { "  (nachprägbar)" } else { "" });
+            }
+        }),
+        Commands::TokenBalance { address } => {
+            let addr = match address {
+                Some(a) => a,
+                None => match load_wallet(&cli.wallet) {
+                    Some(kp) => address_to_string(&public_key_to_address(&kp.public_key)),
+                    None => return 1,
+                },
+            };
+            call(rpc, "getTokenBalances", json!({ "address": addr })).await.map(|v| {
+                let list = v["tokens"].as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    println!("Keine Tokens.");
+                }
+                for t in list {
+                    let dec = t["decimals"].as_u64().unwrap_or(0) as u8;
+                    let b: u64 = t["balance"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    println!("🪙 {} {}", format_units(b, dec), t["symbol"].as_str().unwrap_or(""));
+                }
+            })
+        }
+        Commands::TokenCreate { symbol, name, supply, decimals, mintable, fee } => {
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let Some(sup) = parse_units(&supply, decimals) else {
+                eprintln!("❌ Ungültige Menge (höchstens {} Nachkommastellen)", decimals);
+                return 1;
+            };
+            let fee = match fee {
+                Some(f) => match parse_rjc(&f) { Some(x) => x, None => { eprintln!("❌ Ungültige Gebühr"); return 1; } },
+                None => match call(rpc, "getChainInfo", json!({})).await {
+                    Ok(v) => v["tokenCreateFee"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
+                    Err(e) => { eprintln!("❌ {}", e); return 1; }
+                },
+            };
+            let me = public_key_to_address(&kp.public_key);
+            let symbol = symbol.to_uppercase();
+            let action = TxAction::TokenCreate { symbol: symbol.clone(), name, decimals, supply: sup, mintable };
+            submit_token(rpc, &kp, me, action, fee).await.map(|v| {
+                println!("🪙 Token {} angelegt ({} Stück, Gebühr {} RJC) – wird im nächsten Block bestätigt", symbol, supply, format_rjc(fee));
+                println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
+        Commands::TokenSend { symbol, to, amount, fee } => {
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let symbol = symbol.to_uppercase();
+            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Ungültige Zieladresse (erwartet RJ + 64 Hex-Zeichen)"); return 1; };
+            let dec = match token_decimals(rpc, &symbol).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let (Some(amt), Some(fee)) = (parse_units(&amount, dec).filter(|a| *a > 0), parse_rjc(&fee)) else {
+                eprintln!("❌ Ungültige Menge oder Gebühr ({} hat {} Nachkommastellen)", symbol, dec);
+                return 1;
+            };
+            submit_token(rpc, &kp, to_addr, TxAction::TokenTransfer { symbol: symbol.clone(), amount: amt }, fee).await.map(|v| {
+                println!("📤 {} {} gesendet, wird im nächsten Block bestätigt", amount, symbol);
+                println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
+        Commands::TokenMint { symbol, amount, to, fee } => {
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let symbol = symbol.to_uppercase();
+            let to_addr = match to {
+                Some(t) => match string_to_address(&t) { Some(a) => a, None => { eprintln!("❌ Ungültige Zieladresse"); return 1; } },
+                None => public_key_to_address(&kp.public_key),
+            };
+            let dec = match token_decimals(rpc, &symbol).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let (Some(amt), Some(fee)) = (parse_units(&amount, dec).filter(|a| *a > 0), parse_rjc(&fee)) else { eprintln!("❌ Ungültige Menge oder Gebühr"); return 1; };
+            submit_token(rpc, &kp, to_addr, TxAction::TokenMint { symbol: symbol.clone(), amount: amt }, fee).await.map(|v| {
+                println!("➕ {} {} nachgeprägt", amount, symbol);
+                println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
+        Commands::TokenBurn { symbol, amount, fee } => {
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let symbol = symbol.to_uppercase();
+            let me = public_key_to_address(&kp.public_key);
+            let dec = match token_decimals(rpc, &symbol).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let (Some(amt), Some(fee)) = (parse_units(&amount, dec).filter(|a| *a > 0), parse_rjc(&fee)) else { eprintln!("❌ Ungültige Menge oder Gebühr"); return 1; };
+            submit_token(rpc, &kp, me, TxAction::TokenBurn { symbol: symbol.clone(), amount: amt }, fee).await.map(|v| {
+                println!("🔥 {} {} verbrannt", amount, symbol);
+                println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
     };
     match res {
         Ok(()) => 0,

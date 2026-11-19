@@ -77,12 +77,35 @@ impl Node {
         if tx.fee < self.chain.genesis.min_fee {
             return Err(RJError::InvalidTransaction(format!("Gebühr zu niedrig – mindestens {} RJC", crate::units::format_rjc(self.chain.genesis.min_fee))));
         }
+        // Token-Aktionen: verständliche Fehler schon beim Einreichen (endgültig geprüft wird im Block)
+        match &tx.action {
+            crate::blockchain::TxAction::TokenCreate { symbol, .. } => {
+                if tx.fee < self.chain.genesis.token_create_fee {
+                    return Err(RJError::InvalidTransaction(format!("Token anlegen kostet mindestens {} RJC Gebühr", crate::units::format_rjc(self.chain.genesis.token_create_fee))));
+                }
+                if self.chain.tokens.contains_key(symbol) || self.mempool_txs.iter().any(|t| matches!(&t.action, crate::blockchain::TxAction::TokenCreate { symbol: s2, .. } if s2 == symbol)) {
+                    return Err(RJError::InvalidTransaction(format!("Token-Symbol {} ist schon vergeben", symbol)));
+                }
+            }
+            a if !a.is_transfer() => {
+                let sym = a.symbol().unwrap_or("");
+                if !self.chain.tokens.contains_key(sym) {
+                    return Err(RJError::InvalidTransaction(format!("Unbekannter Token {}", sym)));
+                }
+            }
+            _ => {}
+        }
         let h = tx.hash();
         if self.chain.tx_index.contains_key(&h) || self.mempool_txs.iter().any(|t| t.hash() == h) {
             return Err(RJError::InvalidTransaction("Transaction already known".into()));
         }
         if tx.nonce < self.chain.get_nonce(&tx.from) {
             return Err(RJError::InvalidTransaction("Nonce already used".into()));
+        }
+        // Ist sie als Nächstes dran, gleich vollständig prüfen (Guthaben, Token-Regeln …),
+        // damit nichts Ungültiges im Wartebereich hängen bleibt und spätere Transaktionen blockiert
+        if tx.nonce == self.chain.get_nonce(&tx.from) {
+            self.chain.check_transaction(&tx)?;
         }
         if self.mempool_txs.iter().any(|t| t.from == tx.from && t.nonce == tx.nonce) {
             return Err(RJError::InvalidTransaction("Nonce bereits vergeben (andere Transaktion wartet) – bitte erneut senden".into()));
@@ -251,7 +274,10 @@ impl Node {
 
     fn prune_mempool(&mut self) {
         let chain = &self.chain;
-        self.mempool_txs.retain(|t| !chain.tx_index.contains_key(&t.hash()) && t.nonce >= chain.get_nonce(&t.from));
+        self.mempool_txs.retain(|t| {
+            let next = chain.get_nonce(&t.from);
+            !chain.tx_index.contains_key(&t.hash()) && t.nonce >= next && (t.nonce > next || chain.check_transaction(t).is_ok())
+        });
         self.mempool_records.retain(|r| !chain.record_index.contains_key(&r.hash()));
     }
 }
@@ -267,7 +293,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
             chain_id: "t".into(),
             timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -324,7 +350,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
             chain_id: "f".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],

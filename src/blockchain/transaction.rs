@@ -4,6 +4,79 @@ use serde::{Deserialize, Serialize};
 
 /// Höchstbetrag pro Transaktion (schützt vor Überläufen in Summen)
 pub const MAX_AMOUNT: u64 = 1_000_000_000_000_000_000; // 10 Mrd. RJC
+/// Höchstmenge eines Tokens (Summe aller Guthaben) – gleiche Grenze wie bei RJC
+pub const MAX_TOKEN_SUPPLY: u64 = MAX_AMOUNT;
+pub const MAX_TOKEN_DECIMALS: u8 = 18;
+
+/// Was eine Transaktion tut. `Transfer` = RJC senden (wie bisher, gleiche Signatur wie v2).
+/// Token-Aktionen bewegen kein RJC (`amount` = 0); die Gebühr wird immer in RJC bezahlt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TxAction {
+    #[default]
+    Transfer,
+    /// Neuen Token anlegen; die Anfangsmenge geht an den Absender
+    TokenCreate {
+        symbol: String,
+        name: String,
+        decimals: u8,
+        #[serde(with = "crate::u64str")]
+        supply: u64,
+        /// darf der Ersteller später nachprägen?
+        mintable: bool,
+    },
+    /// Token an `to` senden
+    TokenTransfer {
+        symbol: String,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Nachprägen (nur Ersteller, nur wenn `mintable`) – geht an `to`
+    TokenMint {
+        symbol: String,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Eigene Token vernichten
+    TokenBurn {
+        symbol: String,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+}
+
+impl TxAction {
+    pub fn is_transfer(&self) -> bool {
+        matches!(self, TxAction::Transfer)
+    }
+    pub fn symbol(&self) -> Option<&str> {
+        match self {
+            TxAction::Transfer => None,
+            TxAction::TokenCreate { symbol, .. }
+            | TxAction::TokenTransfer { symbol, .. }
+            | TxAction::TokenMint { symbol, .. }
+            | TxAction::TokenBurn { symbol, .. } => Some(symbol),
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self {
+            TxAction::Transfer => "transfer",
+            TxAction::TokenCreate { .. } => "token_create",
+            TxAction::TokenTransfer { .. } => "token_transfer",
+            TxAction::TokenMint { .. } => "token_mint",
+            TxAction::TokenBurn { .. } => "token_burn",
+        }
+    }
+}
+
+/// Token-Symbol: 2–10 Zeichen, Großbuchstaben/Ziffern, beginnt mit Buchstabe; „RJC“ ist reserviert
+pub fn valid_symbol(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=10).contains(&b.len())
+        && b[0].is_ascii_uppercase()
+        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && s != "RJC"
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Transaction {
@@ -31,6 +104,9 @@ pub struct Transaction {
     /// Öffentlicher Schlüssel des Absenders
     #[serde(with = "crate::hexbytes")]
     pub public_key: Vec<u8>,
+    /// Art der Transaktion (fehlt = RJC-Überweisung)
+    #[serde(default, skip_serializing_if = "TxAction::is_transfer")]
+    pub action: TxAction,
 }
 
 impl Transaction {
@@ -46,12 +122,46 @@ impl Transaction {
             timestamp: chrono::Utc::now().timestamp(),
             signature: Vec::new(),
             public_key: Vec::new(),
+            action: TxAction::Transfer,
         }
+    }
+
+    /// Neue (unsignierte) Token-Transaktion; `to` = Empfänger (bei Create/Burn der Absender selbst)
+    pub fn new_token(chain_id: &str, from: Address, to: Address, action: TxAction, fee: u64, nonce: u64) -> Self {
+        let mut tx = Transaction::new(chain_id, from, to, 0, fee, nonce);
+        tx.action = action;
+        tx
     }
 
     /// Zu signierende Daten (ohne Signatur). Mit Domänen-Präfix, damit eine Signatur
     /// nie als Signatur für einen anderen Datentyp (Record, Block) missbraucht werden kann.
     pub fn signable_data(&self) -> Vec<u8> {
+        // Token-Aktionen: eigener Präfix + alle Felder ausdrücklich in fester Reihenfolge
+        // (einfach in anderen Sprachen nachzubauen: Strings = u64-Länge + Bytes, Zahlen little-endian)
+        if !self.action.is_transfer() {
+            let (sym, name, decimals, qty, mintable): (&str, &str, u8, u64, bool) = match &self.action {
+                TxAction::TokenCreate { symbol, name, decimals, supply, mintable } => (symbol, name, *decimals, *supply, *mintable),
+                TxAction::TokenTransfer { symbol, amount } | TxAction::TokenMint { symbol, amount } | TxAction::TokenBurn { symbol, amount } => (symbol, "", 0, *amount, false),
+                TxAction::Transfer => unreachable!(),
+            };
+            return bincode::serialize(&(
+                "RJ-TOKEN-v1",
+                &self.chain_id,
+                &self.from,
+                &self.to,
+                self.amount,
+                self.fee,
+                self.nonce,
+                self.timestamp,
+                self.action.kind(),
+                sym,
+                name,
+                decimals,
+                qty,
+                mintable,
+            ))
+            .unwrap();
+        }
         bincode::serialize(&(
             "RJ-TX-v2",
             &self.chain_id,
@@ -95,6 +205,12 @@ impl Transaction {
         if !self.verify()? {
             return Err(RJError::InvalidTransaction("Invalid signature".into()));
         }
+        if self.fee > MAX_AMOUNT {
+            return Err(RJError::InvalidTransaction("Fee too large".into()));
+        }
+        if !self.action.is_transfer() {
+            return self.validate_token_action();
+        }
         if self.amount == 0 {
             return Err(RJError::InvalidTransaction("Amount must be > 0".into()));
         }
@@ -103,6 +219,60 @@ impl Transaction {
         }
         if self.from == self.to {
             return Err(RJError::InvalidTransaction("Cannot send to self".into()));
+        }
+        Ok(())
+    }
+
+    fn validate_token_action(&self) -> Result<()> {
+        let bad = |m: &str| Err(RJError::InvalidTransaction(m.to_string()));
+        if self.amount != 0 {
+            return bad("Token transactions must not move RJC (amount must be 0)");
+        }
+        let sym = self.action.symbol().unwrap_or("");
+        if !valid_symbol(sym) {
+            return bad("Invalid token symbol (2-10 chars A-Z/0-9, starts with a letter, not RJC)");
+        }
+        match &self.action {
+            TxAction::TokenCreate { name, decimals, supply, mintable, .. } => {
+                let n = name.trim();
+                if n.is_empty() || n.chars().count() > 40 || n.chars().any(|c| c.is_control()) || n != name {
+                    return bad("Token name: 1-40 printable characters, no leading/trailing spaces");
+                }
+                if *decimals > MAX_TOKEN_DECIMALS {
+                    return bad("Token decimals must be 0-18");
+                }
+                if *supply > MAX_TOKEN_SUPPLY {
+                    return bad("Token supply too large");
+                }
+                if *supply == 0 && !*mintable {
+                    return bad("A token without supply must be mintable");
+                }
+                if self.to != self.from {
+                    return bad("Token create: 'to' must be the creator");
+                }
+            }
+            TxAction::TokenTransfer { amount, .. } => {
+                if *amount == 0 || *amount > MAX_TOKEN_SUPPLY {
+                    return bad("Token amount must be > 0");
+                }
+                if self.to == self.from {
+                    return bad("Cannot send to self");
+                }
+            }
+            TxAction::TokenMint { amount, .. } => {
+                if *amount == 0 || *amount > MAX_TOKEN_SUPPLY {
+                    return bad("Token amount must be > 0");
+                }
+            }
+            TxAction::TokenBurn { amount, .. } => {
+                if *amount == 0 || *amount > MAX_TOKEN_SUPPLY {
+                    return bad("Token amount must be > 0");
+                }
+                if self.to != self.from {
+                    return bad("Token burn: 'to' must be the sender");
+                }
+            }
+            TxAction::Transfer => {}
         }
         Ok(())
     }

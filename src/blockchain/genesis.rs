@@ -39,6 +39,9 @@ pub struct GenesisConfig {
     /// Mindestgebühr pro Transaktion (kleinste Einheit) – Schutz vor Spam
     #[serde(default, with = "crate::u64str")]
     pub min_fee: u64,
+    /// Mindestgebühr für das Anlegen eines Tokens (Schutz vor Spam-Tokens), Standard 100 RJC
+    #[serde(default = "default_token_create_fee", with = "crate::u64str")]
+    pub token_create_fee: u64,
 }
 
 fn default_decimals() -> u8 {
@@ -46,6 +49,9 @@ fn default_decimals() -> u8 {
 }
 fn default_block_time() -> u64 {
     5
+}
+fn default_token_create_fee() -> u64 {
+    100 * 100_000_000
 }
 
 impl GenesisConfig {

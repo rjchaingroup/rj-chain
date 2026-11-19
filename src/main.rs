@@ -38,6 +38,9 @@ struct GenesisArgs {
     /// Mindestgebühr pro Transaktion in RJC
     #[arg(long, default_value = "0.00001")]
     min_fee: String,
+    /// Mindestgebühr für das Anlegen eines Tokens in RJC
+    #[arg(long, default_value = "100")]
+    token_create_fee: String,
 }
 
 #[derive(Subcommand)]
@@ -58,7 +61,7 @@ enum Cmd {
     },
     /// Bestehendem Netz als Beobachter-Node beitreten (prüft und speichert alle Blöcke, erzeugt keine)
     Join {
-        /// genesis.json des Netzes, z. B. networks/rj-testnet-1/genesis.json
+        /// genesis.json des Netzes, z. B. networks/rj-testnet-2/genesis.json
         #[arg(long)]
         genesis: PathBuf,
         /// Erwarteter Genesis-Hash (Schutz vor falscher/manipulierter Datei)
@@ -140,6 +143,7 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
         record_writers.push(PubKey(pk));
     }
     let min_fee = parse_rjc(&g.min_fee).ok_or("ungültige --min-fee")?;
+    let token_create_fee = parse_rjc(&g.token_create_fee).ok_or("ungültige --token-create-fee")?;
     if g.block_time == 0 {
         return Err("--block-time muss mindestens 1 sein".into());
     }
@@ -147,6 +151,7 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
         decimals: 8,
         block_time: g.block_time,
         min_fee,
+        token_create_fee,
         chain_id: g.chain_id.clone(),
         timestamp: chrono::Utc::now().timestamp(),
         authorities,

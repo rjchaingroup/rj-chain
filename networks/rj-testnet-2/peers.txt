@@ -1,0 +1,3 @@
+# Öffentliche Nodes des Testnetzes rj-testnet-2 (eine URL pro Zeile)
+# Public nodes of rj-testnet-2 (one URL per line)
+https://testnet.rj-group.pw

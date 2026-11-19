@@ -314,7 +314,7 @@ mod tests {
 
     fn genesis(auth: &KeyPair) -> GenesisConfig {
         GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
             chain_id: "push".into(), timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())],
             record_writers: vec![], allocations: vec![], message: String::new(),

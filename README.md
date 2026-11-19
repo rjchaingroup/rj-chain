@@ -4,12 +4,13 @@
 
 RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-quantum signatures (ML-DSA-44, NIST FIPS 204)**. Native coin: **RJC** (8 decimals).
 
-> ⚠️ **Testnet only.** `rj-testnet-1` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
+> ⚠️ **Testnet only.** `rj-testnet-2` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
 
 ## Features
 - Proof of Authority: validators take turns in fixed slots (5 s on the testnet)
 - ML-DSA-44 signatures for blocks, transactions and wallets
 - Transfers with fees, signed data **records** (timestamped proofs)
+- **Tokens**: anyone can create a token (symbol, name, decimals, supply, optionally mintable) and send, mint or burn it – fees are paid in RJC
 - Built-in RPC, block explorer and browser wallet (`http://127.0.0.1:8545`)
 - Testnet faucet, append-only storage with crash repair, full chain verification
 
@@ -29,18 +30,18 @@ Open http://127.0.0.1:8545 for the explorer.
 Requirements: Rust 1.85 or newer (`https://rustup.rs`).
 ```bash
 git clone <this repo> rj-chain && cd rj-chain
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://testnet.rj-group.pw
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://testnet.rj-group.pw
 ```
 Or step by step:
 ```bash
 cargo build --release --locked
 ./target/release/rj-chain --data ./data join \
-  --genesis networks/rj-testnet-1/genesis.json \
-  --expect-hash "$(cat networks/rj-testnet-1/genesis.hash)"
+  --genesis networks/rj-testnet-2/genesis.json \
+  --expect-hash "$(cat networks/rj-testnet-2/genesis.hash)"
 ./target/release/rj-chain --data ./data run --peer https://testnet.rj-group.pw
 ```
 
-Public seed nodes are listed in [`networks/rj-testnet-1/peers.txt`](networks/rj-testnet-1/peers.txt).
+Public seed nodes are listed in [`networks/rj-testnet-2/peers.txt`](networks/rj-testnet-2/peers.txt).
 
 For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain.service).
 
@@ -51,6 +52,9 @@ For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain
 | `rj-chain --data DIR verify` | re-check the whole stored chain |
 | `rj-chain --data DIR run --rpc 127.0.0.1:8545 --peer URL` | start the node |
 | `rj-cli address \| balance \| send RJ… 12.5` | command-line wallet (`RJ_WALLET=wallet.json`) |
+| `rj-cli tokens` · `token-balance` | list tokens · own token balances |
+| `rj-cli token-create USDT "Tether USD" 1000000 --decimals 6 [--mintable]` | create a token (fee: see `tokenCreateFee` in `getChainInfo`) |
+| `rj-cli token-send USDT RJ… 25.5` · `token-mint` · `token-burn` | move, mint (creator only) or burn tokens |
 
 ### Keep secret
 `node_key.json` (in the data folder) and every `*wallet*.json` file contain private keys. File mode 600, back them up, never share or commit them.
@@ -81,7 +85,7 @@ Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In 
 
 RJ Chain ist eine kleine Proof-of-Authority-Blockchain in Rust mit **quantensicheren Signaturen (ML-DSA-44, NIST FIPS 204)**. Eigene Münze: **RJC** (8 Nachkommastellen).
 
-> ⚠️ **Nur Testnetz.** Coins im `rj-testnet-1` haben **keinen Wert**. Eine externe Sicherheitsprüfung gab es noch nicht. Nicht für echtes Geld verwenden.
+> ⚠️ **Nur Testnetz.** Coins im `rj-testnet-2` haben **keinen Wert**. Eine externe Sicherheitsprüfung gab es noch nicht. Nicht für echtes Geld verwenden.
 
 ## Eigene Node betreiben
 
@@ -96,11 +100,11 @@ docker run -d --name rj-chain -p 127.0.0.1:8545:8545 -v rj-chain-data:/data \
 
 **Aus dem Quellcode** (Rust 1.85+):
 ```bash
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://testnet.rj-group.pw
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://testnet.rj-group.pw
 ```
 
 Danach Explorer und Browser-Wallet unter http://127.0.0.1:8545.
-Öffentliche Seed-Nodes stehen in `networks/rj-testnet-1/peers.txt`.
+Öffentliche Seed-Nodes stehen in `networks/rj-testnet-2/peers.txt`.
 
 **Geheim halten:** `node_key.json` und alle `*wallet*.json` enthalten private Schlüssel – Rechte 600, sichern, nie weitergeben oder einchecken.
 

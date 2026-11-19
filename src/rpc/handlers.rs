@@ -2,7 +2,7 @@
 //!
 //! Lesen:     getChainInfo, getBalance, getNonce, getBlock, getLatestBlock, getBlocks,
 //!            getRecord, getRecords, getTransaction, getMempool, verifyChain,
-//!            getAddressTxs, getTopAccounts, getFaucetInfo
+//!            getAddressTxs, getTopAccounts, getFaucetInfo, getTokens, getToken, getTokenBalances
 //!            getBlocksFull (für Sync zwischen Nodes), submitBlocks (Push von Peers, z. B. hinter NAT)
 //! Beträge sind Strings in der kleinsten Einheit (1 RJC = 10^8), damit JavaScript sie exakt lesen kann.
 //! Testnetz:  faucet (nur wenn der Node mit --faucet-wallet gestartet wurde)
@@ -12,7 +12,7 @@ use super::types::{RpcRequest, RpcResponse};
 use crate::blockchain::{Block, Record, Transaction};
 use crate::crypto::{address_to_string, public_key_to_address, string_to_address};
 use crate::node::Node;
-use crate::Hash;
+use crate::{Address, Hash};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -83,6 +83,8 @@ fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
         "nonce": t.nonce,
         "timestamp": t.timestamp,
         "blockHeight": b.map(|b| b.height),
+        // Token-Aktion (fehlt bei normalen RJC-Überweisungen)
+        "action": if t.action.is_transfer() { Value::Null } else { serde_json::to_value(&t.action).unwrap_or(Value::Null) },
     })
 }
 
@@ -122,6 +124,8 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "peers": n.peers,
                 "nodeAddress": short(n.public_key()),
                 "accounts": c.balances.len(),
+                "tokens": c.tokens.len(),
+                "tokenCreateFee": c.genesis.token_create_fee.to_string(),
                 "transactions": c.tx_index.len(),
                 "records": c.record_index.len(),
                 "authorities": c.genesis.authorities.iter().map(|a| short(&a.0)).collect::<Vec<_>>(),
@@ -240,6 +244,10 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     "genesisAllocation": genesis_alloc.to_string(),
                     "isAuthority": n.chain.genesis.authorities.iter().any(|k| public_key_to_address(&k.0) == a),
                     "isFaucet": n.faucet.as_ref().map_or(false, |f| f.address() == a),
+                    "tokens": n.chain.token_balances_of(&a).into_iter().map(|(s, amt)| {
+                        let t = n.chain.tokens.get(&s);
+                        json!({ "symbol": s, "balance": amt.to_string(), "decimals": t.map(|t| t.decimals).unwrap_or(0), "name": t.map(|t| t.name.clone()).unwrap_or_default() })
+                    }).collect::<Vec<_>>(),
                     "transactions": out.into_iter().take(limit).collect::<Vec<_>>(),
                 }))
             }
@@ -259,6 +267,47 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 RpcResponse::success(id, json!({ "enabled": true, "address": address_to_string(&a), "amount": f.amount.to_string(), "balance": n.chain.get_balance(&a).to_string(), "cooldownSeconds": crate::node::FAUCET_COOLDOWN }))
             }
             None => RpcResponse::success(id, json!({ "enabled": false })),
+        },
+        "getTokens" => {
+            let c = &n.chain;
+            let mut list: Vec<&crate::blockchain::chain::TokenInfo> = c.tokens.values().collect();
+            list.sort_by(|a, b| a.created_height.cmp(&b.created_height).then(a.symbol.cmp(&b.symbol)));
+            let v: Vec<Value> = list.iter().map(|t| {
+                let mut j = serde_json::to_value(t).unwrap_or(Value::Null);
+                j["holders"] = json!(c.token_holders(&t.symbol));
+                j
+            }).collect();
+            RpcResponse::success(id, json!({ "tokens": v }))
+        }
+        "getToken" => {
+            let sym = param(p, "symbol", 0).and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
+            let c = &n.chain;
+            match c.tokens.get(&sym) {
+                Some(t) => {
+                    let mut holders: Vec<(Address, u64)> = c.token_balances.iter()
+                        .filter(|((s, _), amt)| *s == sym && **amt > 0).map(|((_, a), amt)| (*a, *amt)).collect();
+                    holders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                    let count = holders.len();
+                    let top: Vec<Value> = holders.into_iter().take(50)
+                        .map(|(a, amt)| json!({ "address": address_to_string(&a), "balance": amt.to_string() })).collect();
+                    let mut j = serde_json::to_value(t).unwrap_or(Value::Null);
+                    j["holders"] = json!(count);
+                    j["topHolders"] = json!(top);
+                    RpcResponse::success(id, j)
+                }
+                None => RpcResponse::error(id, INVALID_PARAMS, format!("Unbekannter Token {}", sym)),
+            }
+        }
+        "getTokenBalances" => match parse_address(param(p, "address", 0)) {
+            Some(a) => {
+                let c = &n.chain;
+                let v: Vec<Value> = c.token_balances_of(&a).into_iter().map(|(s, amt)| {
+                    let t = c.tokens.get(&s);
+                    json!({ "symbol": s, "balance": amt.to_string(), "decimals": t.map(|t| t.decimals).unwrap_or(0), "name": t.map(|t| t.name.clone()).unwrap_or_default() })
+                }).collect();
+                RpcResponse::success(id, json!({ "tokens": v }))
+            }
+            None => RpcResponse::error(id, INVALID_PARAMS, "Ungültige Adresse (erwartet RJ + 64 Hex-Zeichen)"),
         },
         "faucet" => match parse_address(param(p, "address", 0)) {
             Some(a) => match n.faucet_claim(a, chrono::Utc::now().timestamp()) {

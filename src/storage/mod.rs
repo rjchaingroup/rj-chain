@@ -151,7 +151,7 @@ mod tests {
         let dir = tmpdir("persist");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.init(&cfg, &key).is_err(), "must not overwrite");
@@ -188,7 +188,7 @@ mod tests {
         let dir = tmpdir("perm");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.load_key().is_ok());

@@ -18,5 +18,5 @@ RUN chmod 755 /usr/local/bin/entrypoint.sh
 USER rj
 VOLUME /data
 EXPOSE 8545
-ENV RJ_CHAIN_DATA=/data RJ_NETWORK=rj-testnet-1
+ENV RJ_CHAIN_DATA=/data RJ_NETWORK=rj-testnet-2
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
