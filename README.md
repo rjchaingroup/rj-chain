@@ -21,7 +21,7 @@ Anyone can run an **observer node**: it downloads every block, checks every sign
 ```bash
 docker build -t rj-chain .
 docker run -d --name rj-chain -p 127.0.0.1:8545:8545 -v rj-chain-data:/data \
-  -e RJ_PEERS="https://SEED-NODE-URL" rj-chain
+  -e RJ_PEERS="https://testnet.rj-group.pw" rj-chain
 ```
 Open http://127.0.0.1:8545 for the explorer.
 
@@ -29,7 +29,7 @@ Open http://127.0.0.1:8545 for the explorer.
 Requirements: Rust 1.85 or newer (`https://rustup.rs`).
 ```bash
 git clone <this repo> rj-chain && cd rj-chain
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://SEED-NODE-URL
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://testnet.rj-group.pw
 ```
 Or step by step:
 ```bash
@@ -37,10 +37,10 @@ cargo build --release --locked
 ./target/release/rj-chain --data ./data join \
   --genesis networks/rj-testnet-1/genesis.json \
   --expect-hash "$(cat networks/rj-testnet-1/genesis.hash)"
-./target/release/rj-chain --data ./data run --peer https://SEED-NODE-URL
+./target/release/rj-chain --data ./data run --peer https://testnet.rj-group.pw
 ```
 
-Public seed nodes are listed in [`networks/rj-testnet-1/peers.txt`](networks/rj-testnet-1/peers.txt). *(No public seed node is online yet – coming soon.)*
+Public seed nodes are listed in [`networks/rj-testnet-1/peers.txt`](networks/rj-testnet-1/peers.txt).
 
 For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain.service).
 
@@ -91,16 +91,16 @@ Jeder kann eine **Beobachter-Node** betreiben: Sie lädt alle Blöcke, prüft je
 ```bash
 docker build -t rj-chain .
 docker run -d --name rj-chain -p 127.0.0.1:8545:8545 -v rj-chain-data:/data \
-  -e RJ_PEERS="https://SEED-NODE-URL" rj-chain
+  -e RJ_PEERS="https://testnet.rj-group.pw" rj-chain
 ```
 
 **Aus dem Quellcode** (Rust 1.85+):
 ```bash
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://SEED-NODE-URL
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-1 https://testnet.rj-group.pw
 ```
 
 Danach Explorer und Browser-Wallet unter http://127.0.0.1:8545.
-Öffentliche Seed-Nodes stehen in `networks/rj-testnet-1/peers.txt` *(noch keiner online – folgt)*.
+Öffentliche Seed-Nodes stehen in `networks/rj-testnet-1/peers.txt`.
 
 **Geheim halten:** `node_key.json` und alle `*wallet*.json` enthalten private Schlüssel – Rechte 600, sichern, nie weitergeben oder einchecken.
 
