@@ -100,11 +100,25 @@ impl Block {
 
     /// Prüfungen ohne Kettenzustand: Hash, Merkle-Roots, Inhalte
     pub fn validate_structure(&self) -> Result<()> {
-        let tx_root = merkle_root(self.transactions.iter().map(|t| t.hash()).collect());
+        self.validate_structure_opts(true)
+    }
+
+    /// `check_entries = false` skips the per-transaction/record checks (signatures). Only for a
+    /// block this node just built from its own mempool, whose entries were all verified on submit.
+    pub fn validate_structure_opts(&self, check_entries: bool) -> Result<()> {
+        use rayon::prelude::*;
+        let hashes: Vec<Hash> = self.transactions.par_iter().map(|t| t.hash()).collect();
+        self.validate_structure_with(&hashes, check_entries)
+    }
+
+    /// Same, with the transaction hashes already computed (apply_block reuses them)
+    pub fn validate_structure_with(&self, tx_hashes: &[Hash], check_entries: bool) -> Result<()> {
+        use rayon::prelude::*;
+        let tx_root = merkle_root(tx_hashes.to_vec());
         if self.transactions_root != tx_root {
             return Err(RJError::InvalidBlock("Invalid transactions root".into()));
         }
-        let rec_root = merkle_root(self.records.iter().map(|r| r.hash()).collect());
+        let rec_root = merkle_root(self.records.par_iter().map(|r| r.hash()).collect());
         if self.records_root != rec_root {
             return Err(RJError::InvalidBlock("Invalid records root".into()));
         }
@@ -114,12 +128,12 @@ impl Block {
         if self.height > 0 && self.genesis.is_some() {
             return Err(RJError::InvalidBlock("Genesis config only allowed in block 0".into()));
         }
-        for tx in &self.transactions {
-            tx.validate()?;
+        if !check_entries {
+            return Ok(());
         }
-        for r in &self.records {
-            r.validate()?;
-        }
+        // signatures on all cores (the dominant cost of a full block)
+        self.transactions.par_iter().try_for_each(|tx| tx.validate())?;
+        self.records.par_iter().try_for_each(|r| r.validate())?;
         Ok(())
     }
 

@@ -37,6 +37,11 @@ pub struct Node {
     pub store: Option<Store>,
     key: KeyPair,
     pub mempool_txs: Vec<Transaction>,
+    /// hash of mempool_txs[i] (kept aligned) + lookup indexes – no O(n) scans per submit
+    mempool_hashes: Vec<Hash>,
+    mempool_set: std::collections::HashSet<Hash>,
+    pending_nonces: std::collections::HashSet<(crate::Address, u64)>,
+    pending_cost: std::collections::HashMap<crate::Address, u128>,
     pub mempool_records: Vec<Record>,
     pub faucet: Option<Faucet>,
     /// Neue Transaktionen/Records, die an andere Nodes weitergegeben werden (JSON-RPC-Aufrufe)
@@ -54,25 +59,55 @@ impl Node {
         let key = store.load_key()?;
         // Schlüssel ohne Validator-Rolle = Beobachter-Node: prüft und speichert Blöcke,
         // produce_block() erzeugt nur im eigenen Slot, also nie für Beobachter
+        let legacy = store.uses_legacy_format();
         let (blocks, truncated) = store.load_blocks()?;
         let chain = Blockchain::replay(genesis, blocks)?;
-        if truncated {
+        if truncated || legacy {
+            // also converts an old blocks.jsonl to the binary blocks.bin (after the full check above)
             store.repair_tail(&chain.blocks[1..])?;
+            if legacy {
+                println!("💾 Block file converted to the binary format (blocks.bin, {} blocks)", chain.height());
+            }
         }
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }, truncated))
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }
     }
 
     pub fn public_key(&self) -> &[u8] {
         &self.key.public_key
     }
 
+    fn mempool_push(&mut self, tx: Transaction, h: Hash) {
+        self.mempool_set.insert(h);
+        self.pending_nonces.insert((tx.from, tx.nonce));
+        *self.pending_cost.entry(tx.from).or_insert(0) += tx.total_cost().unwrap_or(u64::MAX) as u128;
+        self.mempool_hashes.push(h);
+        self.mempool_txs.push(tx);
+    }
+    fn mempool_reindex(&mut self) {
+        self.mempool_set = self.mempool_hashes.iter().copied().collect();
+        self.pending_nonces = self.mempool_txs.iter().map(|t| (t.from, t.nonce)).collect();
+        self.pending_cost.clear();
+        for t in &self.mempool_txs {
+            *self.pending_cost.entry(t.from).or_insert(0) += t.total_cost().unwrap_or(u64::MAX) as u128;
+        }
+    }
+    pub fn mempool_contains(&self, h: &Hash) -> bool {
+        self.mempool_set.contains(h)
+    }
+
     pub fn submit_transaction(&mut self, tx: Transaction) -> Result<Hash> {
         tx.validate()?;
+        self.submit_prevalidated(tx)
+    }
+
+    /// Like submit_transaction, for a tx whose `validate()` (signature) was already checked by the
+    /// caller – lets the RPC layer verify signatures in parallel and outside the node lock.
+    pub fn submit_prevalidated(&mut self, tx: Transaction) -> Result<Hash> {
         if tx.chain_id != self.chain.genesis.chain_id {
             return Err(RJError::InvalidTransaction(format!("Wrong chain: {} (this node: {})", tx.chain_id, self.chain.genesis.chain_id)));
         }
@@ -98,7 +133,7 @@ impl Node {
             _ => {}
         }
         let h = tx.hash();
-        if self.chain.tx_index.contains_key(&h) || self.mempool_txs.iter().any(|t| t.hash() == h) {
+        if self.chain.tx_index.contains_key(&h) || self.mempool_set.contains(&h) {
             return Err(RJError::InvalidTransaction("Transaction already known".into()));
         }
         if tx.nonce < self.chain.get_nonce(&tx.from) {
@@ -110,10 +145,7 @@ impl Node {
         }
         // The balance must cover this and every other waiting transaction of the sender –
         // otherwise addresses without funds could fill the mempool for free.
-        let mut need = tx.total_cost()? as u128;
-        for t in self.mempool_txs.iter().filter(|t| t.from == tx.from) {
-            need += t.total_cost().unwrap_or(u64::MAX) as u128;
-        }
+        let need = tx.total_cost()? as u128 + self.pending_cost.get(&tx.from).copied().unwrap_or(0);
         if need > self.chain.get_balance(&tx.from) as u128 {
             return Err(RJError::InvalidTransaction("Insufficient balance (including your pending transactions)".into()));
         }
@@ -122,7 +154,7 @@ impl Node {
         if tx.nonce == self.chain.get_nonce(&tx.from) {
             self.chain.check_transaction(&tx)?;
         }
-        if self.mempool_txs.iter().any(|t| t.from == tx.from && t.nonce == tx.nonce) {
+        if self.pending_nonces.contains(&(tx.from, tx.nonce)) {
             return Err(RJError::InvalidTransaction("Nonce already in use (another transaction is pending) – please send again".into()));
         }
         if self.mempool_txs.len() >= MAX_MEMPOOL_TXS {
@@ -131,7 +163,7 @@ impl Node {
         if self.outbox.len() < MAX_OUTBOX {
             self.outbox.push(serde_json::json!({ "method": "sendRawTransaction", "params": { "tx": &tx } }));
         }
-        self.mempool_txs.push(tx);
+        self.mempool_push(tx, h);
         Ok(h)
     }
 
@@ -161,7 +193,7 @@ impl Node {
     /// Nächste freie Nonce einer Adresse (bestätigt + wartend im Mempool)
     pub fn next_nonce(&self, addr: &crate::Address) -> u64 {
         let mut n = self.chain.get_nonce(addr);
-        while self.mempool_txs.iter().any(|t| &t.from == addr && t.nonce == n) {
+        while self.pending_nonces.contains(&(*addr, n)) {
             n += 1;
         }
         n
@@ -234,11 +266,13 @@ impl Node {
             self.prune_mempool();
             return Ok(None);
         }
-        let block = self.chain.build_block(&self.key, txs, records, chrono::Utc::now().timestamp())?;
+        // timestamp = the time the slot was checked (not "now" after the selection – that could
+        // already fall into the next validator's slot)
+        let block = self.chain.build_block(&self.key, txs, records, now)?;
         if let Some(store) = &self.store {
             store.append_block(&block)?; // erst dauerhaft speichern, dann anwenden
         }
-        self.chain.apply_block(block.clone(), true)?;
+        self.chain.apply_own_block(block.clone())?;
         self.prune_mempool();
         Ok(Some(block))
     }
@@ -259,8 +293,8 @@ impl Node {
         if new_chain.genesis != self.chain.genesis {
             return Err(RJError::ConsensusError("different genesis".into()));
         }
-        if new_chain.height() <= self.chain.height() {
-            return Err(RJError::ConsensusError("candidate chain is not longer".into()));
+        if !crate::blockchain::chain::is_better_chain(new_chain.height(), &new_chain.latest_block().hash, self.chain.height(), &self.chain.latest_block().hash) {
+            return Err(RJError::ConsensusError("candidate chain is not better (longer, or same height with smaller head hash)".into()));
         }
         let mut common = 0usize;
         while common < self.chain.blocks.len() && common < new_chain.blocks.len() && self.chain.blocks[common].hash == new_chain.blocks[common].hash {
@@ -273,8 +307,9 @@ impl Node {
         let dropped = old.blocks.len() - common;
         for b in old.blocks.into_iter().skip(common) {
             for t in b.transactions {
-                if !self.chain.tx_index.contains_key(&t.hash()) && !self.mempool_txs.iter().any(|m| m.hash() == t.hash()) {
-                    self.mempool_txs.push(t);
+                let h = t.hash();
+                if !self.chain.tx_index.contains_key(&h) && !self.mempool_set.contains(&h) {
+                    self.mempool_push(t, h);
                 }
             }
             for r in b.records {
@@ -289,11 +324,17 @@ impl Node {
 
     fn prune_mempool(&mut self) {
         let chain = &self.chain;
-        self.mempool_txs.retain(|t| {
+        let txs = std::mem::take(&mut self.mempool_txs);
+        let hashes = std::mem::take(&mut self.mempool_hashes);
+        for (t, h) in txs.into_iter().zip(hashes) {
             let next = chain.get_nonce(&t.from);
-            !chain.tx_index.contains_key(&t.hash()) && t.nonce >= next && (t.nonce > next || chain.check_transaction(t).is_ok())
-        });
+            if !chain.tx_index.contains_key(&h) && t.nonce >= next && (t.nonce > next || chain.check_transaction(&t).is_ok()) {
+                self.mempool_txs.push(t);
+                self.mempool_hashes.push(h);
+            }
+        }
         self.mempool_records.retain(|r| !chain.record_index.contains_key(&r.hash()));
+        self.mempool_reindex();
     }
 }
 

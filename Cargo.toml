@@ -1,6 +1,6 @@
 [package]
 name = "rj-chain"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 license = "MIT"
 description = "RJ Chain – Proof-of-Authority blockchain with post-quantum ML-DSA-44 signatures"

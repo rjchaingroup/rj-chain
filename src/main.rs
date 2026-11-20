@@ -330,14 +330,20 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
     let rt = tokio::runtime::Runtime::new().expect("tokio");
     rt.block_on(async move {
         let producer = node.clone();
+        let peers = Arc::new(Peers::new(peers));
+        let peers_p = peers.clone();
         tokio::spawn(async move {
-            // jede Sekunde prüfen, ob unser Slot dran ist und etwas im Mempool liegt
-            let mut iv = tokio::time::interval(Duration::from_secs(1));
+            // check 4× per second whether it is our slot and something is waiting (with 1-s slots a
+            // 1-s tick could miss the slot entirely)
+            let mut iv = tokio::time::interval(Duration::from_millis(250));
             loop {
                 iv.tick().await;
                 let res = { producer.lock().map(|mut n| n.produce_block()) };
                 match res {
-                    Ok(Ok(Some(b))) => println!("⛓  Block {} – {} Tx, {} Records – {}…", b.height, b.transactions.len(), b.records.len(), &b.hash.to_hex()[..16]),
+                    Ok(Ok(Some(b))) => {
+                        println!("⛓  Block {} – {} Tx, {} Records – {}…", b.height, b.transactions.len(), b.records.len(), &b.hash.to_hex()[..16]);
+                        network::broadcast_block(peers_p.clone(), b);
+                    }
                     Ok(Ok(None)) => {}
                     Ok(Err(e)) => eprintln!("❌ Block production failed: {}", e),
                     Err(_) => {
@@ -347,7 +353,7 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
                 }
             }
         });
-        network::spawn(node.clone(), Arc::new(Peers::new(peers)));
+        network::spawn(node.clone(), peers);
         if let Err(e) = start_rpc_server(node, &rpc).await {
             eprintln!("❌ RPC-Server: {}", e);
             return 1;

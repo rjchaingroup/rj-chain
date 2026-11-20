@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Größte RPC-Anfrage (submitBlocks schickt bis zu ~2 MB, ein einzelner Block kann größer sein)
-pub const RPC_BODY_LIMIT: usize = 8 * 1024 * 1024;
+pub const RPC_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Block-Explorer (eine Datei, wird beim Bauen eingebettet)
 const EXPLORER_HTML: &str = include_str!("../../web/explorer.html");

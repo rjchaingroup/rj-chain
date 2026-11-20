@@ -11,6 +11,15 @@ use std::collections::HashMap;
 pub const MAX_FUTURE_DRIFT: i64 = 120;
 pub const MAX_TXS_PER_BLOCK: usize = 2000;
 pub const MAX_RECORDS_PER_BLOCK: usize = 2000;
+/// Producer-side block size per second of slot time (not a consensus rule – see producer_tx_limit)
+pub const PRODUCER_TXS_PER_SECOND: usize = 2000;
+
+/// Fork choice: the longer chain wins; at equal height the chain whose head hash is smaller wins.
+/// The tie-break makes all nodes converge on ONE chain even when no further block follows
+/// (blocks are only produced when transactions wait – an equal-height fork would otherwise stay forever).
+pub fn is_better_chain(cand_height: u64, cand_head: &Hash, my_height: u64, my_head: &Hash) -> bool {
+    cand_height > my_height || (cand_height == my_height && cand_head < my_head)
+}
 
 /// Fundstelle eines Eintrags: (Blockhöhe, Index im Block)
 pub type Location = (u64, usize);
@@ -112,8 +121,30 @@ impl Blockchain {
     pub fn token_holders(&self, symbol: &str) -> usize {
         self.token_balances.iter().filter(|((s, _), amt)| s == symbol && **amt > 0).count()
     }
-    fn ledger(&self) -> Ledger {
-        Ledger { balances: self.balances.clone(), nonces: self.nonces.clone(), tokens: self.tokens.clone(), token_balances: self.token_balances.clone() }
+    /// Small ledger holding only the entries `tx` can touch (sender, recipient, producer and the
+    /// token involved), taken from `diff` first and from the chain state otherwise. apply_tx never
+    /// reads or writes anything else, so applying a tx to this is equivalent to applying it to the
+    /// full state – without copying the whole state for every transaction.
+    fn touched(&self, diff: &Ledger, tx: &Transaction, producer_addr: &Address) -> Ledger {
+        let mut l = Ledger::default();
+        for a in [tx.from, tx.to, *producer_addr] {
+            if let Some(b) = diff.balances.get(&a).or_else(|| self.balances.get(&a)) { l.balances.insert(a, *b); }
+            if let Some(n) = diff.nonces.get(&a).or_else(|| self.nonces.get(&a)) { l.nonces.insert(a, *n); }
+        }
+        if let Some(sym) = tx.action.symbol() {
+            if let Some(t) = diff.tokens.get(sym).or_else(|| self.tokens.get(sym)) { l.tokens.insert(sym.to_string(), t.clone()); }
+            for a in [tx.from, tx.to] {
+                let k = (sym.to_string(), a);
+                if let Some(b) = diff.token_balances.get(&k).or_else(|| self.token_balances.get(&k)) { l.token_balances.insert(k, *b); }
+            }
+        }
+        l
+    }
+    fn merge(diff: &mut Ledger, l: Ledger) {
+        diff.balances.extend(l.balances);
+        diff.nonces.extend(l.nonces);
+        diff.tokens.extend(l.tokens);
+        diff.token_balances.extend(l.token_balances);
     }
     pub fn total_supply(&self) -> u64 {
         self.balances.values().sum()
@@ -129,14 +160,16 @@ impl Blockchain {
         Some((b, &b.transactions[i]))
     }
 
-    /// Wendet Transaktionen der Reihe nach auf einen Zustand an (für Prüfung und Auswahl).
-    /// Gibt den neuen Zustand zurück, ohne die Kette zu verändern.
+    /// Applies transactions in order without changing the chain. Returns only the changed
+    /// entries (a diff on top of the current state).
     fn simulate(&self, txs: &[Transaction], producer_addr: &Address, height: u64) -> Result<Ledger> {
-        let mut l = self.ledger();
+        let mut diff = Ledger::default();
         for tx in txs {
+            let mut l = self.touched(&diff, tx, producer_addr);
             Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height)?;
+            Self::merge(&mut diff, l);
         }
-        Ok(l)
+        Ok(diff)
     }
 
     fn add(map_val: u64, v: u64) -> Result<u64> {
@@ -243,6 +276,17 @@ impl Blockchain {
 
     /// Vollständige Prüfung eines neuen Blocks; bei Erfolg wird er angehängt (alles oder nichts)
     pub fn apply_block(&mut self, block: Block, check_clock: bool) -> Result<()> {
+        self.apply_block_opts(block, check_clock, true)
+    }
+
+    /// Our own freshly built block: entries come from the mempool and were verified on submit, so
+    /// their signatures are not verified a second time. Every other rule is still checked; peers
+    /// always verify everything (apply_block).
+    pub fn apply_own_block(&mut self, block: Block) -> Result<()> {
+        self.apply_block_opts(block, true, false)
+    }
+
+    fn apply_block_opts(&mut self, block: Block, check_clock: bool, check_entries: bool) -> Result<()> {
         let prev = self.latest_block();
         if block.height != prev.height + 1 {
             return Err(RJError::InvalidBlock(format!("Wrong height: expected {}, got {}", prev.height + 1, block.height)));
@@ -269,7 +313,9 @@ impl Blockchain {
         // validator signature first (one check) – forged blocks are rejected before the
         // many transaction signatures inside are verified
         consensus::verify_block(&block, &self.genesis)?;
-        block.validate_structure()?;
+        use rayon::prelude::*;
+        let tx_hashes: Vec<Hash> = block.transactions.par_iter().map(|t| t.hash()).collect();
+        block.validate_structure_with(&tx_hashes, check_entries)?;
 
         // Records: Schreibrecht und keine Duplikate (auch nicht innerhalb des Blocks)
         let mut seen_rec = std::collections::HashSet::new();
@@ -284,8 +330,7 @@ impl Blockchain {
         }
         // Transaktionen: nacheinander anwenden -> kein doppeltes Ausgeben im selben Block
         let mut seen_tx = std::collections::HashSet::new();
-        for tx in &block.transactions {
-            let h = tx.hash();
+        for h in tx_hashes.iter().copied() {
             if self.tx_index.contains_key(&h) || !seen_tx.insert(h) {
                 return Err(RJError::InvalidTransaction("Duplicate transaction".into()));
             }
@@ -293,13 +338,13 @@ impl Blockchain {
         let producer_addr = public_key_to_address(&block.producer);
         let l = self.simulate(&block.transactions, &producer_addr, block.height)?;
 
-        // Übernehmen
-        self.balances = l.balances;
-        self.nonces = l.nonces;
-        self.tokens = l.tokens;
-        self.token_balances = l.token_balances;
-        for (i, tx) in block.transactions.iter().enumerate() {
-            self.tx_index.insert(tx.hash(), (block.height, i));
+        // Übernehmen (only the changed entries)
+        self.balances.extend(l.balances);
+        self.nonces.extend(l.nonces);
+        self.tokens.extend(l.tokens);
+        self.token_balances.extend(l.token_balances);
+        for (i, h) in tx_hashes.into_iter().enumerate() {
+            self.tx_index.insert(h, (block.height, i));
         }
         for (i, r) in block.records.iter().enumerate() {
             self.record_index.insert(r.hash(), (block.height, i));
@@ -310,8 +355,9 @@ impl Blockchain {
 
     /// Prüft eine einzelne Transaktion gegen den aktuellen Zustand (für den Wartebereich).
     /// Sinnvoll nur, wenn ihre Nonce die nächste fällige des Absenders ist.
+    /// The signature is NOT checked here – callers pass transactions that already went through
+    /// `tx.validate()` (submit path, mempool).
     pub fn check_transaction(&self, tx: &Transaction) -> Result<()> {
-        tx.validate()?;
         let mut l = Ledger { balances: HashMap::new(), nonces: HashMap::new(), tokens: HashMap::new(), token_balances: HashMap::new() };
         // nur die betroffenen Einträge kopieren (statt des ganzen Zustands)
         for a in [tx.from, tx.to] {
@@ -327,24 +373,35 @@ impl Blockchain {
         Self::apply_tx(&self.genesis, &mut l, tx, &[0u8; 32], self.height() + 1)
     }
 
-    /// Wählt aus Kandidaten die Transaktionen, die nacheinander gültig sind (ungültige werden übersprungen)
+    /// Wählt aus Kandidaten die Transaktionen, die nacheinander gültig sind (ungültige werden übersprungen).
+    /// Candidates come from the mempool, whose signatures were verified on submit; the block is
+    /// fully verified again by apply_block. Already included txs fail the nonce check.
     pub fn select_valid_transactions(&self, candidates: &[Transaction], producer_addr: &Address) -> Vec<Transaction> {
-        let mut ledger = self.ledger();
+        let mut diff = Ledger::default();
         let height = self.height() + 1;
         let mut out = Vec::new();
         let mut sorted: Vec<&Transaction> = candidates.iter().collect();
         sorted.sort_by(|a, b| a.from.cmp(&b.from).then(a.nonce.cmp(&b.nonce)));
         for tx in sorted {
-            if out.len() >= MAX_TXS_PER_BLOCK || self.tx_index.contains_key(&tx.hash()) {
-                continue;
+            if out.len() >= self.producer_tx_limit() {
+                break;
             }
-            let mut l2 = ledger.clone();
-            if tx.validate().is_ok() && Self::apply_tx(&self.genesis, &mut l2, tx, producer_addr, height).is_ok() {
-                ledger = l2;
+            let mut l = self.touched(&diff, tx, producer_addr);
+            if Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height).is_ok() {
+                Self::merge(&mut diff, l);
                 out.push(tx.clone());
             }
         }
         out
+    }
+
+    /// How many transactions this node puts into one block: a block must be built, sent and
+    /// checked within one slot, otherwise the next validator misses it and a fork follows.
+    /// PRODUCER_TXS_PER_SECOND per second of slot time, capped by the consensus limit.
+    /// (RJ_BLOCK_TX_RATE overrides it for benchmarks.)
+    pub fn producer_tx_limit(&self) -> usize {
+        let rate = std::env::var("RJ_BLOCK_TX_RATE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(PRODUCER_TXS_PER_SECOND);
+        (rate * self.genesis.block_time.max(1) as usize).clamp(1, MAX_TXS_PER_BLOCK)
     }
 
     /// Baut einen signierten Block (ohne ihn anzuhängen)

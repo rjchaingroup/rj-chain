@@ -88,6 +88,9 @@ fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
     })
 }
 
+/// Most transactions per sendRawTransactions call
+pub const MAX_BATCH_TXS: usize = 500;
+
 pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcResponse {
     let id = req.id.clone();
     let p = &req.params;
@@ -101,6 +104,40 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             },
             None => RpcResponse::error(id, INVALID_PARAMS, "Expected params.blocks (array of full blocks)"),
         };
+    }
+    // Transactions: parse + verify the ML-DSA signature BEFORE taking the node lock (and in
+    // parallel for batches) – the lock is then held only for the cheap state checks.
+    if req.method == "sendRawTransaction" {
+        let tx: Option<Transaction> = param(p, "tx", 0).and_then(|v| serde_json::from_value(v.clone()).ok());
+        let Some(t) = tx else { return RpcResponse::error(id, INVALID_PARAMS, "Expected params.tx (signed transaction)") };
+        if let Err(e) = t.validate() {
+            return RpcResponse::error(id, REJECTED, e.to_string());
+        }
+        let mut n = node.lock().unwrap_or_else(|p| p.into_inner());
+        return match n.submit_prevalidated(t) {
+            Ok(h) => RpcResponse::success(id, json!({ "txHash": h.to_hex(), "status": "pending" })),
+            Err(e) => RpcResponse::error(id, REJECTED, e.to_string()),
+        };
+    }
+    if req.method == "sendRawTransactions" {
+        use rayon::prelude::*;
+        let list: Option<Vec<Value>> = param(p, "txs", 0).and_then(|v| v.as_array().cloned());
+        let Some(list) = list else { return RpcResponse::error(id, INVALID_PARAMS, "Expected params.txs (array of signed transactions)") };
+        if list.len() > MAX_BATCH_TXS {
+            return RpcResponse::error(id, INVALID_PARAMS, format!("At most {} transactions per call", MAX_BATCH_TXS));
+        }
+        let checked: Vec<std::result::Result<Transaction, String>> = list.into_par_iter().map(|v| {
+            let t: Transaction = serde_json::from_value(v).map_err(|e| format!("Invalid transaction JSON: {}", e))?;
+            t.validate().map_err(|e| e.to_string())?;
+            Ok(t)
+        }).collect();
+        let mut n = node.lock().unwrap_or_else(|p| p.into_inner());
+        let results: Vec<Value> = checked.into_iter().map(|r| match r.and_then(|t| n.submit_prevalidated(t).map_err(|e| e.to_string())) {
+            Ok(h) => json!({ "txHash": h.to_hex() }),
+            Err(e) => json!({ "error": e }),
+        }).collect();
+        let accepted = results.iter().filter(|r| r.get("txHash").is_some()).count();
+        return RpcResponse::success(id, json!({ "accepted": accepted, "results": results }));
     }
     let mut n = match node.lock() {
         Ok(g) => g,
@@ -214,7 +251,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "getTransaction" => match parse_hash(param(p, "hash", 0)) {
             Some(h) => match n.chain.get_transaction(&h) {
                 Some((b, t)) => RpcResponse::success(id, tx_json(Some(b), t)),
-                None => match n.mempool_txs.iter().find(|t| t.hash() == h) {
+                None => match if n.mempool_contains(&h) { n.mempool_txs.iter().find(|t| t.hash() == h) } else { None } {
                     Some(t) => RpcResponse::success(id, tx_json(None, t)),
                     None => RpcResponse::error(id, NOT_FOUND, "Transaction not found"),
                 },
@@ -334,16 +371,6 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             };
             *c = Some((head, v.clone()));
             RpcResponse::success(id, v)
-        }
-        "sendRawTransaction" => {
-            let tx: Option<Transaction> = param(p, "tx", 0).and_then(|v| serde_json::from_value(v.clone()).ok());
-            match tx {
-                Some(t) => match n.submit_transaction(t) {
-                    Ok(h) => RpcResponse::success(id, json!({ "txHash": h.to_hex(), "status": "pending" })),
-                    Err(e) => RpcResponse::error(id, REJECTED, e.to_string()),
-                },
-                None => RpcResponse::error(id, INVALID_PARAMS, "Expected params.tx (signed transaction)"),
-            }
         }
         "submitRecord" => {
             let r: Option<Record> = param(p, "record", 0).and_then(|v| serde_json::from_value(v.clone()).ok());

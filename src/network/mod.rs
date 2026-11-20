@@ -23,6 +23,8 @@ pub const MAX_FORK_DOWNLOAD: usize = 2000;
 pub const PUSH_MAX_BLOCKS: usize = 20;
 /// Zielgröße eines submitBlocks-Aufrufs (der Empfänger erlaubt bis RPC_BODY_LIMIT)
 pub const PUSH_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Transactions per gossip call (must stay ≤ rpc::handlers::MAX_BATCH_TXS)
+pub const GOSSIP_BATCH: usize = 200;
 
 pub struct Peers {
     pub urls: Vec<String>,
@@ -61,6 +63,8 @@ impl Peers {
     }
 }
 
+use crate::blockchain::chain::is_better_chain as better;
+
 fn lock(node: &Arc<Mutex<Node>>) -> std::sync::MutexGuard<'_, Node> {
     match node.lock() {
         Ok(g) => g,
@@ -79,16 +83,19 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
         return Err("anderes Netz (Genesis-Hash weicht ab)".into());
     }
     let peer_h = info["height"].as_u64().ok_or("height missing")?;
-    if peer_h < my_h {
-        // Peer ist zurück (z. B. kann er uns hinter NAT nicht erreichen) → unsere Blöcke hinschicken
-        return push_to(node, peers, peer, peer_h).await;
-    }
-    if peer_h == my_h {
+    let peer_head = info["headHash"].as_str().and_then(|h| crate::Hash::from_hex(h));
+    let peer_better = match peer_head { Some(ph) => better(peer_h, &ph, my_h, &my_head), None => peer_h > my_h };
+    if !peer_better {
+        if peer_h < my_h || (peer_h == my_h && peer_head.map_or(false, |ph| ph != my_head)) {
+            // Peer ist zurück oder auf einem schlechteren Fork gleicher Höhe (z. B. kann er uns hinter
+            // NAT nicht erreichen) → unsere Blöcke hinschicken
+            return push_to(node, peers, peer, peer_h).await;
+        }
         return Ok(None);
     }
 
     // Normalfall: Peer ist einfach weiter -> fehlende Blöcke anhängen
-    let first = peers.blocks(peer, my_h + 1, PAGE).await?;
+    let first = if peer_h > my_h { peers.blocks(peer, my_h + 1, PAGE).await? } else { vec![] };
     if first.first().map(|b| b.previous_hash) == Some(my_head) {
         let mut n = lock(node);
         let mut added = 0;
@@ -137,7 +144,7 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     // Prüfung außerhalb der Sperre (kann bei langen Ketten dauern)
     let candidate = tokio::task::spawn_blocking(move || Blockchain::replay(genesis, base)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
-    if candidate.height() <= n.chain.height() {
+    if !better(candidate.height(), &candidate.latest_block().hash, n.chain.height(), &n.chain.latest_block().hash) {
         return Ok(None);
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
@@ -219,7 +226,8 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
             return Err(format!("unknown parent at height {}", anc));
         }
         let last_h = blocks.last().map(|b| b.height).unwrap_or(0);
-        if last_h <= my_h {
+        let last_hash = blocks.last().map(|b| b.hash).unwrap_or(blocks[0].hash);
+        if !better(last_h, &last_hash, my_h, &n.chain.latest_block().hash) {
             // nichts Neues (schon bekannt oder kürzerer Fork)
             return Ok(json!({ "accepted": 0, "height": my_h }));
         }
@@ -260,13 +268,28 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
     all.extend(blocks);
     let candidate = Blockchain::replay(genesis, all).map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
-    if candidate.height() <= n.chain.height() {
+    if !better(candidate.height(), &candidate.latest_block().hash, n.chain.height(), &n.chain.latest_block().hash) {
         return Ok(json!({ "accepted": 0, "height": n.chain.height() }));
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
     let h = n.chain.height();
     println!("⑂ Fork resolved via push: {} block(s) replaced, new height {} (before {})", dropped, h, my_h);
     Ok(json!({ "accepted": h - anc, "height": h }))
+}
+
+/// Sends a freshly produced block to all peers at once (in parallel), so the next validator
+/// has it before its own slot starts. The 1-s sync loop stays as the fallback.
+pub fn broadcast_block(peers: Arc<Peers>, block: Block) {
+    if peers.urls.is_empty() {
+        return;
+    }
+    let params = json!({ "blocks": [block] });
+    for peer in peers.urls.clone() {
+        let (p, params) = (peers.clone(), params.clone());
+        tokio::spawn(async move {
+            let _ = p.call(&peer, "submitBlocks", params).await;   // errors: sync loop catches up
+        });
+    }
 }
 
 /// Hintergrund-Aufgaben: Sync (jede Sekunde) und Gossip (alle 300 ms)
@@ -311,11 +334,34 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
         loop {
             iv.tick().await;
             let msgs: Vec<Value> = std::mem::take(&mut lock(&node).outbox);
-            for m in msgs {
-                for peer in &peers.urls {
+            if msgs.is_empty() {
+                continue;
+            }
+            // transactions go out in batches (one call per GOSSIP_BATCH tx instead of one per tx)
+            let (txs, other): (Vec<Value>, Vec<Value>) = msgs.into_iter().partition(|m| m["method"] == "sendRawTransaction");
+            let txs: Vec<Value> = txs.into_iter().map(|m| m["params"]["tx"].clone()).collect();
+            let peers2 = peers.clone();
+            // all peers in parallel
+            let jobs: Vec<_> = peers2.urls.clone().into_iter().map(|peer| {
+                let (p, txs, other) = (peers2.clone(), txs.clone(), other.clone());
+                tokio::spawn(async move {
                     // "best effort": Duplikate lehnt der Peer ab; was verloren geht, kommt spätestens mit dem Block
-                    let _ = peers.call(peer, m["method"].as_str().unwrap_or(""), m["params"].clone()).await;
-                }
+                    for chunk in txs.chunks(GOSSIP_BATCH) {
+                        if let Err(e) = p.call(&peer, "sendRawTransactions", json!({ "txs": chunk })).await {
+                            if e.contains("Method not found") {
+                                for t in chunk {   // older peer without batch support
+                                    let _ = p.call(&peer, "sendRawTransaction", json!({ "tx": t })).await;
+                                }
+                            }
+                        }
+                    }
+                    for m in &other {
+                        let _ = p.call(&peer, m["method"].as_str().unwrap_or(""), m["params"].clone()).await;
+                    }
+                })
+            }).collect();
+            for j in jobs {
+                let _ = j.await;
             }
         }
     });
@@ -387,7 +433,12 @@ mod tests {
         let d = arc(Node::in_memory(Blockchain::from_genesis(g).unwrap(), KeyPair::generate()));
         receive_blocks(&d, other.clone()).unwrap();
         assert_eq!(lock(&d).chain.blocks[1].hash, other[0].hash);
-        // kürzerer/gleich langer Fork ändert nichts
+        // equal-height fork: adopted only if its head hash is smaller (deterministic tie-break)
+        let before = lock(&d).chain.latest_block().hash;
+        receive_blocks(&d, vec![blocks[0].clone()]).unwrap();
+        let expect = if blocks[0].hash < other[0].hash { blocks[0].hash } else { before };
+        assert_eq!(lock(&d).chain.latest_block().hash, expect);
+        // pushing the same equal-height block again changes nothing
         assert_eq!(receive_blocks(&d, vec![blocks[0].clone()]).unwrap()["accepted"], 0);
         let v = receive_blocks(&d, blocks.clone()).unwrap();
         assert_eq!(v["height"], 3);

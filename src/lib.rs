@@ -4,7 +4,7 @@
 //! - `crypto`     SHA-512, ML-DSA-44-Schlüssel/Signaturen, Adressen
 //! - `blockchain` Transaktionen, Records (signierte Einträge), Blöcke, Genesis, Kettenzustand
 //! - `consensus`  Proof of Authority: nur berechtigte Producer dürfen Blöcke signieren
-//! - `storage`    dauerhafte Speicherung (blocks.jsonl, genesis.json, node_key.json)
+//! - `storage`    dauerhafte Speicherung (blocks.bin, genesis.json, node_key.json)
 //! - `node`       Mempool + Blockproduktion
 //! - `rpc`        JSON-RPC-Schnittstelle
 

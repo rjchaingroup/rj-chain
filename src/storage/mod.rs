@@ -1,8 +1,10 @@
 //! Dauerhafte Speicherung in einem Datenordner:
 //!   genesis.json   – Genesis-Konfiguration
 //!   node_key.json  – ML-DSA-Schlüssel des Nodes (Rechte 600)
-//!   blocks.jsonl   – ein Block pro Zeile ab Höhe 1 (nur anhängen, mit fsync)
-use crate::blockchain::{Block, GenesisConfig};
+//!   blocks.bin     – Blöcke ab Höhe 1, binär: je [u32 Länge LE][bincode] (nur anhängen, mit fsync)
+//!   blocks.jsonl   – altes Format (ein JSON-Block pro Zeile); wird beim Start gelesen und
+//!                    nach erfolgreicher Prüfung nach blocks.bin umgeschrieben (→ blocks.jsonl.migrated)
+use crate::blockchain::{Block, GenesisConfig, Record, Transaction, TxAction};
 use crate::crypto::KeyPair;
 use crate::{RJError, Result};
 use std::fs::{self, File, OpenOptions};
@@ -11,6 +13,88 @@ use std::path::{Path, PathBuf};
 
 pub struct Store {
     dir: PathBuf,
+}
+
+const BIN: &str = "blocks.bin";
+const LEGACY: &str = "blocks.jsonl";
+
+/// Storage mirror of the block types: every field always present and no internally tagged enum,
+/// so bincode can read it back (Transaction omits `action` for transfers and TxAction is tagged –
+/// both fine for JSON, not for bincode). Half the size of JSON and much faster to write.
+mod bin {
+    use super::*;
+    use crate::{Address, Hash};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    enum BinAction {
+        Transfer,
+        TokenCreate { symbol: String, name: String, decimals: u8, supply: u64, mintable: bool },
+        TokenTransfer { symbol: String, amount: u64 },
+        TokenMint { symbol: String, amount: u64 },
+        TokenBurn { symbol: String, amount: u64 },
+    }
+    #[derive(Serialize, Deserialize)]
+    struct BinTx {
+        chain_id: String, from: Address, to: Address, amount: u64, fee: u64, nonce: u64, timestamp: i64,
+        signature: Vec<u8>, public_key: Vec<u8>, action: BinAction,
+    }
+    #[derive(Serialize, Deserialize)]
+    struct BinRecord { kind: String, payload: String, timestamp: i64, public_key: Vec<u8>, signature: Vec<u8> }
+    #[derive(Serialize, Deserialize)]
+    struct BinBlock {
+        height: u64, timestamp: i64, previous_hash: Hash, transactions_root: Hash, records_root: Hash,
+        transactions: Vec<BinTx>, records: Vec<BinRecord>, producer: Vec<u8>, hash: Hash, signature: Vec<u8>,
+    }
+
+    fn tx_to(t: &Transaction) -> BinTx {
+        let action = match &t.action {
+            TxAction::Transfer => BinAction::Transfer,
+            TxAction::TokenCreate { symbol, name, decimals, supply, mintable } => BinAction::TokenCreate { symbol: symbol.clone(), name: name.clone(), decimals: *decimals, supply: *supply, mintable: *mintable },
+            TxAction::TokenTransfer { symbol, amount } => BinAction::TokenTransfer { symbol: symbol.clone(), amount: *amount },
+            TxAction::TokenMint { symbol, amount } => BinAction::TokenMint { symbol: symbol.clone(), amount: *amount },
+            TxAction::TokenBurn { symbol, amount } => BinAction::TokenBurn { symbol: symbol.clone(), amount: *amount },
+        };
+        BinTx { chain_id: t.chain_id.clone(), from: t.from, to: t.to, amount: t.amount, fee: t.fee, nonce: t.nonce, timestamp: t.timestamp,
+            signature: t.signature.clone(), public_key: t.public_key.clone(), action }
+    }
+    fn tx_from(b: BinTx) -> Transaction {
+        let action = match b.action {
+            BinAction::Transfer => TxAction::Transfer,
+            BinAction::TokenCreate { symbol, name, decimals, supply, mintable } => TxAction::TokenCreate { symbol, name, decimals, supply, mintable },
+            BinAction::TokenTransfer { symbol, amount } => TxAction::TokenTransfer { symbol, amount },
+            BinAction::TokenMint { symbol, amount } => TxAction::TokenMint { symbol, amount },
+            BinAction::TokenBurn { symbol, amount } => TxAction::TokenBurn { symbol, amount },
+        };
+        Transaction { chain_id: b.chain_id, from: b.from, to: b.to, amount: b.amount, fee: b.fee, nonce: b.nonce, timestamp: b.timestamp,
+            signature: b.signature, public_key: b.public_key, action }
+    }
+
+    pub fn encode(b: &Block) -> Result<Vec<u8>> {
+        if b.genesis.is_some() {
+            return Err(RJError::StorageError("genesis block is not stored in blocks.bin".into()));
+        }
+        let bb = BinBlock {
+            height: b.height, timestamp: b.timestamp, previous_hash: b.previous_hash, transactions_root: b.transactions_root, records_root: b.records_root,
+            transactions: b.transactions.iter().map(tx_to).collect(),
+            records: b.records.iter().map(|r| BinRecord { kind: r.kind.clone(), payload: r.payload.clone(), timestamp: r.timestamp, public_key: r.public_key.clone(), signature: r.signature.clone() }).collect(),
+            producer: b.producer.clone(), hash: b.hash, signature: b.signature.clone(),
+        };
+        let data = bincode::serialize(&bb).map_err(serr)?;
+        let mut out = Vec::with_capacity(data.len() + 4);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        Ok(out)
+    }
+    pub fn decode(data: &[u8]) -> Result<Block> {
+        let bb: BinBlock = bincode::deserialize(data).map_err(serr)?;
+        Ok(Block {
+            height: bb.height, timestamp: bb.timestamp, previous_hash: bb.previous_hash, transactions_root: bb.transactions_root, records_root: bb.records_root,
+            transactions: bb.transactions.into_iter().map(tx_from).collect(),
+            records: bb.records.into_iter().map(|r| Record { kind: r.kind, payload: r.payload, timestamp: r.timestamp, public_key: r.public_key, signature: r.signature }).collect(),
+            genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature,
+        })
+    }
 }
 
 fn serr<E: std::fmt::Display>(e: E) -> RJError {
@@ -55,7 +139,7 @@ impl Store {
         let mut g = File::create(self.p("genesis.json")).map_err(serr)?;
         g.write_all(serde_json::to_string_pretty(genesis).map_err(serr)?.as_bytes()).map_err(serr)?;
         g.sync_all().map_err(serr)?;
-        File::create(self.p("blocks.jsonl")).map_err(serr)?;
+        File::create(self.p(BIN)).map_err(serr)?;
         Ok(())
     }
 
@@ -78,12 +162,40 @@ impl Store {
         Ok(kp)
     }
 
-    /// Lädt alle Blöcke. Eine unvollständige letzte Zeile (Absturz beim Schreiben) wird gemeldet und ignoriert.
+    /// true while the data folder still uses the old JSON block file (Node::load then rewrites it)
+    pub fn uses_legacy_format(&self) -> bool {
+        !self.p(BIN).exists() && self.p(LEGACY).exists()
+    }
+
+    /// Lädt alle Blöcke. Ein unvollständiger letzter Eintrag (Absturz beim Schreiben) wird gemeldet und ignoriert.
     pub fn load_blocks(&self) -> Result<(Vec<Block>, bool)> {
-        let path = self.p("blocks.jsonl");
+        if self.uses_legacy_format() {
+            return self.load_legacy_json();
+        }
+        let path = self.p(BIN);
         if !path.exists() {
             return Ok((vec![], false));
         }
+        let raw = fs::read(&path).map_err(serr)?;
+        let mut blocks = Vec::new();
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            if raw.len() - pos < 4 {
+                return Ok((blocks, true));
+            }
+            let len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            if raw.len() - pos - 4 < len {
+                return Ok((blocks, true)); // half-written last entry
+            }
+            let b = bin::decode(&raw[pos + 4..pos + 4 + len]).map_err(|e| RJError::StorageError(format!("blocks.bin entry {}: {}", blocks.len() + 1, e)))?;
+            blocks.push(b);
+            pos += 4 + len;
+        }
+        Ok((blocks, false))
+    }
+
+    fn load_legacy_json(&self) -> Result<(Vec<Block>, bool)> {
+        let path = self.p(LEGACY);
         let raw = fs::read(&path).map_err(serr)?;
         let complete = raw.last().map_or(true, |c| *c == b'\n');
         let reader = BufReader::new(&raw[..]);
@@ -104,9 +216,10 @@ impl Store {
         Ok((blocks, truncated))
     }
 
-    /// Schreibt die Blockdatei ohne unvollständige letzte Zeile neu (nur nach erfolgreicher Prüfung aufrufen)
+    /// Schreibt die Blockdatei (binär) komplett neu – ohne unvollständigen letzten Eintrag bzw. als
+    /// Umstellung vom alten JSON-Format (nur nach erfolgreicher Prüfung aufrufen)
     pub fn repair_tail(&self, blocks: &[Block]) -> Result<()> {
-        let tmp = self.p("blocks.jsonl.tmp");
+        let tmp = self.p("blocks.bin.tmp");
         {
             let mut oo = OpenOptions::new();
             oo.write(true).create(true).truncate(true);
@@ -116,21 +229,28 @@ impl Store {
                 oo.mode(0o600);
             }
             let mut f = oo.open(&tmp).map_err(serr)?;
+            let mut w = std::io::BufWriter::new(&mut f);
             for b in blocks {
-                let mut line = serde_json::to_string(b).map_err(serr)?;
-                line.push('\n');
-                f.write_all(line.as_bytes()).map_err(serr)?;
+                w.write_all(&bin::encode(b)?).map_err(serr)?;
             }
+            w.flush().map_err(serr)?;
+            drop(w);
             f.sync_all().map_err(serr)?;
         }
-        fs::rename(&tmp, self.p("blocks.jsonl")).map_err(serr)
+        fs::rename(&tmp, self.p(BIN)).map_err(serr)?;
+        if self.p(LEGACY).exists() {
+            fs::rename(self.p(LEGACY), self.p("blocks.jsonl.migrated")).map_err(serr)?;
+        }
+        Ok(())
     }
 
     pub fn append_block(&self, block: &Block) -> Result<()> {
-        let mut line = serde_json::to_string(block).map_err(serr)?;
-        line.push('\n');
-        let mut f = OpenOptions::new().append(true).create(true).open(self.p("blocks.jsonl")).map_err(serr)?;
-        f.write_all(line.as_bytes()).map_err(serr)?;
+        if self.uses_legacy_format() {
+            return Err(RJError::StorageError("blocks.jsonl must be migrated first (restart the node)".into()));
+        }
+        let data = bin::encode(block)?;
+        let mut f = OpenOptions::new().append(true).create(true).open(self.p(BIN)).map_err(serr)?;
+        f.write_all(&data).map_err(serr)?;
         f.sync_data().map_err(serr)
     }
 }
@@ -170,14 +290,66 @@ mod tests {
         let reloaded = Blockchain::replay(store.load_genesis().unwrap(), blocks).unwrap();
         assert_eq!(reloaded.latest_block().hash, chain.latest_block().hash);
 
-        // halb geschriebene letzte Zeile wird erkannt
-        let mut f = OpenOptions::new().append(true).open(dir.join("blocks.jsonl")).unwrap();
-        f.write_all(b"{\"height\":4,").unwrap();
+        // halb geschriebener letzter Eintrag wird erkannt
+        let mut f = OpenOptions::new().append(true).open(dir.join("blocks.bin")).unwrap();
+        f.write_all(&[200, 0, 0, 0, 1, 2, 3]).unwrap();
         let (blocks, truncated) = store.load_blocks().unwrap();
         assert!(truncated);
         assert_eq!(blocks.len(), 3);
         store.repair_tail(&blocks).unwrap();
         assert!(!store.load_blocks().unwrap().1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Transfers + every token action + records survive the binary format unchanged (same hashes)
+    #[test]
+    fn test_binary_roundtrip_and_legacy_migration() {
+        use crate::crypto::public_key_to_address;
+        let dir = tmpdir("bin");
+        let key = KeyPair::generate();
+        let me = public_key_to_address(&key.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 0, chain_id: "t".into(), timestamp: 1,
+            authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![],
+            allocations: vec![crate::blockchain::Allocation { address: me, amount: 1_000_000 }], message: String::new() };
+        let mut chain = Blockchain::from_genesis(cfg.clone()).unwrap();
+        let other = [7u8; 32];
+        let acts = vec![
+            TxAction::Transfer,
+            TxAction::TokenCreate { symbol: "TST".into(), name: "Test".into(), decimals: 2, supply: 500, mintable: true },
+            TxAction::TokenTransfer { symbol: "TST".into(), amount: 5 },
+            TxAction::TokenMint { symbol: "TST".into(), amount: 9 },
+            TxAction::TokenBurn { symbol: "TST".into(), amount: 1 },
+        ];
+        let txs: Vec<Transaction> = acts.into_iter().enumerate().map(|(i, a)| {
+            let mut t = if a.is_transfer() { Transaction::new("t", me, other, 10, 1, i as u64) } else {
+                let to = if matches!(a, TxAction::TokenCreate { .. } | TxAction::TokenBurn { .. }) { me } else { other };
+                Transaction::new_token("t", me, to, a, 1, i as u64) };
+            t.sign(&key).unwrap();
+            t
+        }).collect();
+        let mut r = Record::new("note", "{\"x\":1}");
+        r.sign(&key).unwrap();
+        let b = chain.build_block(&key, txs, vec![r], 10).unwrap();
+        let back = bin::decode(&bin::encode(&b).unwrap()[4..]).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&b).unwrap());
+        assert_eq!(back.calculate_hash(), b.hash);
+        chain.apply_block(b.clone(), false).unwrap();
+
+        // old data folder with blocks.jsonl: still readable, rewritten to blocks.bin
+        let store = Store::open(&dir);
+        store.init(&cfg, &key).unwrap();
+        fs::remove_file(dir.join("blocks.bin")).unwrap();
+        fs::write(dir.join("blocks.jsonl"), serde_json::to_string(&b).unwrap() + "\n").unwrap();
+        assert!(store.uses_legacy_format());
+        assert!(store.append_block(&b).is_err(), "no appending to the old format");
+        let (blocks, _) = store.load_blocks().unwrap();
+        store.repair_tail(&blocks).unwrap();
+        assert!(!store.uses_legacy_format());
+        assert!(dir.join("blocks.jsonl.migrated").exists());
+        let (again, t) = store.load_blocks().unwrap();
+        assert!(!t);
+        assert_eq!(again[0].hash, b.hash);
         fs::remove_dir_all(&dir).ok();
     }
 
