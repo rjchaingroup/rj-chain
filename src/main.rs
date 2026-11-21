@@ -338,7 +338,13 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
             let mut iv = tokio::time::interval(Duration::from_millis(250));
             loop {
                 iv.tick().await;
-                let res = { producer.lock().map(|mut n| n.produce_block()) };
+                let res = {
+                    producer.lock().map(|mut n| {
+                        let r = n.produce_block();
+                        n.tick_vote(chrono::Utc::now().timestamp_millis()); // finality vote when due
+                        r
+                    })
+                };
                 match res {
                     Ok(Ok(Some(b))) => {
                         println!("⛓  Block {} – {} Tx, {} Records – {}…", b.height, b.transactions.len(), b.records.len(), &b.hash.to_hex()[..16]);

@@ -4,6 +4,7 @@
 //!            getRecord, getRecords, getTransaction, getMempool, verifyChain,
 //!            getAddressTxs, getTopAccounts, getFaucetInfo, getTokens, getToken, getTokenBalances
 //!            getBlocksFull (für Sync zwischen Nodes), submitBlocks (Push von Peers, z. B. hinter NAT)
+//! Finality:  getFinality, getVotes (for peers catching up), submitVotes (validator votes, from peers)
 //! Beträge sind Strings in der kleinsten Einheit (1 RJC = 10^8), damit JavaScript sie exakt lesen kann.
 //! Testnetz:  faucet (nur wenn der Node mit --faucet-wallet gestartet wurde)
 //! Schreiben: sendRawTransaction (fertig signierte Transaktion), submitRecord (fertig signierter Record)
@@ -88,6 +89,24 @@ fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
     })
 }
 
+fn finality_json(n: &Node) -> Value {
+    use crate::consensus::finality as fin;
+    let f = &n.finality;
+    let g = &n.chain.genesis;
+    let now = chrono::Utc::now().timestamp_millis();
+    json!({
+        "finalized": f.finalized,
+        "justified": f.justified,
+        "epoch": fin::epoch_at(g, now),
+        "epochSeconds": fin::epoch_ms(g) / 1000,
+        "validators": f.validators,
+        "quorum": f.quorum,
+        "votesInPool": f.pool_len(),
+        "evidence": f.evidence.len(),
+        "lastVoteEpoch": f.last_vote.as_ref().map(|v| v.target.epoch),
+    })
+}
+
 /// Most transactions per sendRawTransactions call
 pub const MAX_BATCH_TXS: usize = 500;
 
@@ -167,7 +186,9 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "records": c.record_index.len(),
                 "authorities": c.genesis.authorities.iter().map(|a| short(&a.0)).collect::<Vec<_>>(),
                 "mempool": { "transactions": n.mempool_txs.len(), "records": n.mempool_records.len() },
-                "consensus": "proof-of-authority",
+                "consensus": "proof-of-authority + bft-finality",
+                "finalizedHeight": n.finality.finalized.height,
+                "finality": finality_json(&n),
                 "signatureScheme": "ml-dsa-44",
                 "hash": "sha512",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -193,6 +214,32 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             }
         }
         "getLatestBlock" => RpcResponse::success(id, block_summary(n.chain.latest_block())),
+        "getFinality" => {
+            let mut v = finality_json(&n);
+            v["certificate"] = serde_json::to_value(&n.finality.certificate).unwrap_or(Value::Null);
+            v["evidenceVotes"] = serde_json::to_value(&n.finality.evidence).unwrap_or(Value::Null);
+            RpcResponse::success(id, v)
+        }
+        "getVotes" => {
+            let from = param(p, "fromEpoch", 0).and_then(|v| v.as_u64()).unwrap_or(0);
+            let max = crate::consensus::finality::MAX_VOTES_PER_CALL;
+            RpcResponse::success(id, json!({
+                "votes": n.finality.votes_since(from, max),
+                "certificate": n.finality.certificate,
+                "finalized": n.finality.finalized,
+            }))
+        }
+        "submitVotes" => {
+            let votes: Option<Vec<crate::consensus::finality::Vote>> = param(p, "votes", 0).and_then(|v| serde_json::from_value(v.clone()).ok());
+            match votes {
+                Some(v) if v.len() <= crate::consensus::finality::MAX_VOTES_PER_CALL => {
+                    let (ok, bad) = n.receive_votes(v, chrono::Utc::now().timestamp_millis());
+                    RpcResponse::success(id, json!({ "accepted": ok, "rejected": bad }))
+                }
+                Some(_) => RpcResponse::error(id, INVALID_PARAMS, "Too many votes in one call"),
+                None => RpcResponse::error(id, INVALID_PARAMS, "Expected params.votes (array of signed votes)"),
+            }
+        }
         "getBlocksFull" => {
             // vollständige Blöcke ab Höhe `from` (aufsteigend), für den Sync zwischen Nodes
             let limit = param(p, "limit", 1).and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 50) as usize;

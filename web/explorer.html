@@ -417,20 +417,30 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     orbit = startOrbit($('orb'), i.authorities);
     homeHead = -1;
   }
+  // finality: newest final block (null = node without finality support)
+  var FIN = null;
+  function finOf(i) { FIN = (i && i.finalizedHeight != null) ? i.finalizedHeight : null; }
+  function stChip(h) {
+    if (h === 0) return '<span class="chip orange">Genesis</span>';
+    if (FIN == null) return '<span class="chip green">confirmed</span>';
+    return h <= FIN ? '<span class="chip green" title="Signed by at least 2/3 of the validators – can never be reverted">✓ final</span>'
+      : '<span class="chip cyan" title="In a block – final as soon as 2/3 of the validators have signed it (a few seconds)">finalizing…</span>';
+  }
   function home() {
     Promise.all([rpc('getChainInfo'), rpc('getBlocks', { limit: 15 }), rpc('getTopAccounts', { limit: 10 }), rpc('getRecords', { limit: 8 })]).then(function (r) {
       if (view.dataset.p !== 'home') return;
       setLive(true, r[0].chainId);
       var i = r[0], blocks = r[1].blocks, top = r[2].accounts, recs = r[3].records;
+      finOf(i);
       if (!$('orb')) homeShell(i);
       if (orbit) orbit.blocks(blocks, homeHead >= 0);
       homeHead = i.height;
       $('hH').textContent = '#' + fmt(i.height);
-      $('hMeta').innerHTML = '<span class="in">●</span> ' + esc(i.chainId) + ' · v' + esc(i.version) + '<br>Last block <b>' + (i.height === 0 ? 'genesis' : ago(i.headTimestamp)) + '</b> · slot <b>' + i.blockTime + ' s</b>' + (i.peers && i.peers.length ? ' · <b>' + i.peers.length + '</b> peer' + (i.peers.length > 1 ? 's' : '') : '');
+      $('hMeta').innerHTML = '<span class="in">●</span> ' + esc(i.chainId) + ' · v' + esc(i.version) + '<br>Last block <b>' + (i.height === 0 ? 'genesis' : ago(i.headTimestamp)) + '</b> · slot <b>' + i.blockTime + ' s</b>' + (i.peers && i.peers.length ? ' · <b>' + i.peers.length + '</b> peer' + (i.peers.length > 1 ? 's' : '') : '') + (FIN != null ? '<br>Final up to <b>#' + fmt(FIN) + '</b> · ' + i.finality.quorum + ' of ' + i.finality.validators + ' validator signatures' : '');
       var hb = blocks[0];
       if (hb) {
         var pi = i.authorities.indexOf(hb.producer), pc = pi >= 0 ? VCOL[pi % VCOL.length] : 'var(--cyan)';
-        $('hBlk').innerHTML = '<div class="h"><span class="k">Latest block</span>' + (hb.height === 0 ? '<span class="chip orange">Genesis</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+        $('hBlk').innerHTML = '<div class="h"><span class="k">Latest block</span>' + stChip(hb.height) + '</div>' +
           '<div class="big" style="font-size:26px">' + blkLink(hb.height) + '</div>' +
           '<div class="meta">' + (hb.height === 0 ? 'Genesis block' : when(hb.timestamp)) + '</div>' +
           '<div class="mini"><div><div class="k">Transactions</div><div class="v">' + hb.transactions + '</div></div><div><div class="k">Records</div><div class="v">' + hb.records + '</div></div>' +
@@ -445,9 +455,9 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         stat(fmt(i.tokens || 0), 'Tokens', '#67e8f9') +
         stat(fmt(i.mempool.transactions + i.mempool.records), 'Pending', '#ff2a5f');
 
-      $('hBlocks').innerHTML = card('Latest blocks', '⛓', '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th class="num">Tx</th><th class="num">Records</th><th class="hide-s">Hash</th></tr></thead><tbody>' +
+      $('hBlocks').innerHTML = card('Latest blocks', '⛓', '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th class="hide-s">Status</th><th class="num">Tx</th><th class="num">Records</th><th class="hide-s">Hash</th></tr></thead><tbody>' +
         blocks.map(function (b) {
-          return '<tr><td>' + blkLink(b.height) + '</td><td class="dim">' + (b.height === 0 ? 'Genesis' : ago(b.timestamp)) + '</td><td class="num">' + b.transactions + '</td><td class="num">' + b.records + '</td><td class="hide-s mono dim">' + esc(short(b.hash)) + '</td></tr>';
+          return '<tr><td>' + blkLink(b.height) + '</td><td class="dim">' + (b.height === 0 ? 'Genesis' : ago(b.timestamp)) + '</td><td class="hide-s">' + stChip(b.height) + '</td><td class="num">' + b.transactions + '</td><td class="num">' + b.records + '</td><td class="hide-s mono dim">' + esc(short(b.hash)) + '</td></tr>';
         }).join('') + '</tbody></table></div>');
 
       $('hTop').innerHTML = card('Top accounts', '◆', '<div class="tbl-wrap"><table><thead><tr><th>Address</th><th class="num">RJC</th><th class="num">Share</th></tr></thead><tbody>' +
@@ -464,9 +474,10 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
 
   // ---------- Block ----------
   function block(h) {
-    loadTokDec().then(function () { return rpc('getBlock', { height: Number(h) }); }).then(function (b) {
+    loadTokDec().then(function () { return Promise.all([rpc('getBlock', { height: Number(h) }), rpc('getChainInfo')]); }).then(function (r) {
+      var b = r[0]; finOf(r[1]);
       var txs = b.transactions || [], recs = b.records || [];
-      var html = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Block #' + fmt(b.height) + '</h1>' + (b.height === 0 ? '<span class="chip orange">Genesis</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+      var html = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Block #' + fmt(b.height) + '</h1>' + stChip(b.height) + '</div>' +
         card('Details', '⛓', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(b.hash) + '</dd>' +
         '<dt>Previous block</dt><dd class="mono">' + (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">' + esc(b.previous_hash) + '</a>' : esc(b.previous_hash)) + '</dd>' +
@@ -488,20 +499,22 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         }).join(''));
       }
       view.innerHTML = html;
+      if (FIN != null && b.height > FIN) timer = setTimeout(function () { route(); }, 3000);
     }).catch(fail);
   }
   function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } }
 
   // ---------- Transaction ----------
   function tx(h) {
-    loadTokDec().then(function () { return rpc('getTransaction', { hash: h }); }).then(function (t) {
+    loadTokDec().then(function () { return Promise.all([rpc('getTransaction', { hash: h }), rpc('getChainInfo')]); }).then(function (r) {
+      var t = r[0]; finOf(r[1]);
       var a = t.action, extra = '';
       if (a) {
         extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
           '<dt>' + (a.type === 'token_create' ? 'Initial supply' : 'Amount') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
           (a.type === 'token_create' ? '<dt>Decimals</dt><dd>' + esc(a.decimals) + '</dd><dt>Mintable</dt><dd>' + (a.mintable ? 'yes' : 'no') + '</dd>' : '');
       }
-      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Transaction</h1>' + (t.blockHeight == null ? '<span class="chip orange">waiting for block</span>' : '<span class="chip green">confirmed</span>') + '</div>' +
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Transaction</h1>' + (t.blockHeight == null ? '<span class="chip orange">waiting for block</span>' : stChip(t.blockHeight)) + '</div>' +
         card('Details', '⇄', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(t.hash) + '</dd>' +
         '<dt>Block</dt><dd>' + (t.blockHeight == null ? '–' : blkLink(t.blockHeight)) + '</dd>' +
@@ -512,7 +525,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         '<dt>Nonce</dt><dd>' + t.nonce + '</dd>' +
         '<dt>Time</dt><dd>' + when(t.timestamp) + '</dd>' +
         '</dl>');
-      if (t.blockHeight == null) timer = setTimeout(function () { route(); }, 3000);
+      if (t.blockHeight == null || (FIN != null && t.blockHeight > FIN)) timer = setTimeout(function () { route(); }, 3000);
     }).catch(function (e) {
       if (e.code === -32001) return record(h);
       fail(e);

@@ -29,12 +29,14 @@ pub const GOSSIP_BATCH: usize = 200;
 pub struct Peers {
     pub urls: Vec<String>,
     client: reqwest::Client,
+    /// per peer: newest justified epoch we already fetched votes for (avoids pulling the same votes every second)
+    pulled: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Peers {
     pub fn new(urls: Vec<String>) -> Self {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client");
-        Peers { urls, client }
+        Peers { urls, client, pulled: Mutex::new(Default::default()) }
     }
 
     async fn call(&self, peer: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -64,6 +66,40 @@ impl Peers {
 }
 
 use crate::blockchain::chain::is_better_chain as better;
+use crate::consensus::finality::{Checkpoint, Vote};
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The peer has votes we lack (newer justified or final block) → fetch them once per peer epoch
+async fn pull_votes(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, info: &Value) -> Result<(), String> {
+    let cp = |k: &str| serde_json::from_value::<Checkpoint>(info["finality"][k].clone()).ok();
+    let (Some(pj), Some(pf)) = (cp("justified"), cp("finalized")) else { return Ok(()) }; // older peer
+    let (mj, mf) = {
+        let n = lock(node);
+        (n.finality.justified, n.finality.finalized)
+    };
+    if pj.epoch <= mj.epoch && pf.epoch <= mf.epoch {
+        return Ok(());
+    }
+    {
+        let mut pulled = peers.pulled.lock().unwrap_or_else(|p| p.into_inner());
+        if pulled.get(peer).map_or(false, |e| *e >= pj.epoch.max(pf.epoch)) {
+            return Ok(());
+        }
+        pulled.insert(peer.to_string(), pj.epoch.max(pf.epoch));
+    }
+    let v = peers.call(peer, "getVotes", json!({ "fromEpoch": mf.epoch + 1 })).await?;
+    let mut votes: Vec<Vote> = serde_json::from_value(v["certificate"].clone()).unwrap_or_default();
+    votes.extend(serde_json::from_value::<Vec<Vote>>(v["votes"].clone()).unwrap_or_default());
+    // signatures are checked one by one inside (ML-DSA, cheap compared with a block)
+    let (ok, bad) = lock(node).receive_votes(votes, now_ms());
+    if ok > 0 || bad > 0 {
+        println!("🗳  {} vote(s) fetched from {}{}", ok, peer, if bad > 0 { format!(", {} rejected", bad) } else { String::new() });
+    }
+    Ok(())
+}
 
 fn lock(node: &Arc<Mutex<Node>>) -> std::sync::MutexGuard<'_, Node> {
     match node.lock() {
@@ -84,7 +120,16 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     }
     let peer_h = info["height"].as_u64().ok_or("height missing")?;
     let peer_head = info["headHash"].as_str().and_then(|h| crate::Hash::from_hex(h));
-    let peer_better = match peer_head { Some(ph) => better(peer_h, &ph, my_h, &my_head), None => peer_h > my_h };
+    if let Err(e) = pull_votes(node, peers, peer, &info).await {
+        eprintln!("⚠️  Votes from {}: {}", peer, e);
+    }
+    // a peer whose chain holds a newer justified block than ours wins even if it is shorter
+    let peer_justified = serde_json::from_value::<Checkpoint>(info["finality"]["justified"].clone()).ok().filter(|pj| {
+        let n = lock(node);
+        pj.epoch > n.finality.justified.epoch && n.finality.is_justified(pj)
+            && n.chain.blocks.get(pj.height as usize).map_or(true, |b| b.hash != pj.hash)
+    });
+    let peer_better = peer_justified.is_some() || match peer_head { Some(ph) => better(peer_h, &ph, my_h, &my_head), None => peer_h > my_h };
     if !peer_better {
         if peer_h < my_h || (peer_h == my_h && peer_head.map_or(false, |ph| ph != my_head)) {
             // Peer ist zurück oder auf einem schlechteren Fork gleicher Höhe (z. B. kann er uns hinter
@@ -109,14 +154,18 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
         return Ok(Some(format!("⇣ {} block(s) adopted from {} (height {})", added, peer, n.chain.height())));
     }
 
-    // Fork: gemeinsamen Vorgänger suchen
+    // Fork: gemeinsamen Vorgänger suchen (nie unter den finalen Block)
     let mut anc = my_h.min(peer_h);
-    let floor = my_h.saturating_sub(MAX_REORG);
+    let fin_h = lock(node).finality.finalized.height.min(my_h);
+    let floor = my_h.saturating_sub(MAX_REORG).max(fin_h);
     loop {
         let theirs = peers.call(peer, "getBlock", json!({ "height": anc })).await?;
         let mine = lock(node).chain.blocks.get(anc as usize).map(|b| b.hash.to_hex());
         if theirs["hash"].as_str().map(|s| s.to_string()) == mine {
             break;
+        }
+        if anc <= fin_h {
+            return Err(format!("Peer chain conflicts with the final block {} – ignored", fin_h));
         }
         if anc == 0 || anc <= floor {
             return Err("Fork too deep – not adopted".into());
@@ -144,7 +193,7 @@ pub async fn sync_with(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str) -> Re
     // Prüfung außerhalb der Sperre (kann bei langen Ketten dauern)
     let candidate = tokio::task::spawn_blocking(move || Blockchain::replay(genesis, base)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
-    if !better(candidate.height(), &candidate.latest_block().hash, n.chain.height(), &n.chain.latest_block().hash) {
+    if !n.prefers(&candidate) {
         return Ok(None);
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;
@@ -227,7 +276,10 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
         }
         let last_h = blocks.last().map(|b| b.height).unwrap_or(0);
         let last_hash = blocks.last().map(|b| b.hash).unwrap_or(blocks[0].hash);
-        if !better(last_h, &last_hash, my_h, &n.chain.latest_block().hash) {
+        // a pushed block that holds a newer justified checkpoint than ours counts even if shorter
+        let je = n.finality.justified.epoch;
+        let newer_justified = blocks.iter().any(|b| n.finality.justified_epoch_of(b.height, &b.hash).map_or(false, |e| e > je));
+        if !better(last_h, &last_hash, my_h, &n.chain.latest_block().hash) && !newer_justified {
             // nichts Neues (schon bekannt oder kürzerer Fork)
             return Ok(json!({ "accepted": 0, "height": my_h }));
         }
@@ -245,6 +297,10 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
         }
         if my_h - anc > MAX_REORG {
             return Err("Fork too deep – not adopted".into());
+        }
+        let fin_h = n.finality.finalized.height;
+        if anc < fin_h && fin_h <= my_h {
+            return Err(format!("Fork would revert the final block {} – rejected", fin_h));
         }
         // Cheap checks before the expensive full replay: every pushed block must be signed by the
         // validator that owns its slot. Without this, forged blocks would cost a full chain replay each (DoS).
@@ -268,7 +324,7 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
     all.extend(blocks);
     let candidate = Blockchain::replay(genesis, all).map_err(|e| format!("Fork chain invalid: {}", e))?;
     let mut n = lock(node);
-    if !better(candidate.height(), &candidate.latest_block().hash, n.chain.height(), &n.chain.latest_block().hash) {
+    if !n.prefers(&candidate) {
         return Ok(json!({ "accepted": 0, "height": n.chain.height() }));
     }
     let dropped = n.adopt_chain(candidate).map_err(|e| e.to_string())?;

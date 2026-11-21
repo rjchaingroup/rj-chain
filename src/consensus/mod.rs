@@ -1,5 +1,7 @@
 //! Proof of Authority: Nur Schlüssel aus der Genesis-Liste `authorities` dürfen Blöcke signieren.
 //! Der Producer-Schlüssel ist Teil des Block-Hashes; die Signatur geht über diesen Hash.
+pub mod finality;
+
 use crate::blockchain::{Block, GenesisConfig};
 use crate::crypto::{verify_signature, KeyPair};
 use crate::{RJError, Result};

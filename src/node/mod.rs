@@ -2,6 +2,7 @@
 use crate::blockchain::{Block, Blockchain, Record, Transaction};
 use crate::crypto::{public_key_to_address, KeyPair};
 use crate::storage::Store;
+use crate::consensus::finality::{self, Finality, Vote};
 use crate::{Hash, RJError, Result};
 
 pub const MAX_MEMPOOL_TXS: usize = 10_000;
@@ -48,6 +49,8 @@ pub struct Node {
     pub outbox: Vec<serde_json::Value>,
     /// Bekannte Peers (nur zur Anzeige)
     pub peers: Vec<String>,
+    /// BFT finality (votes of the validators, final block)
+    pub finality: Finality,
 }
 
 pub const MAX_OUTBOX: usize = 2_000;
@@ -69,12 +72,17 @@ impl Node {
                 println!("💾 Block file converted to the binary format (blocks.bin, {} blocks)", chain.height());
             }
         }
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }, truncated))
+        let finality = Finality::load(&chain, Some(store.dir().join("finality.json")))?;
+        if finality.finalized.height > chain.height() {
+            eprintln!("⚠️  The final block {} is above the stored chain (height {}) – the missing blocks are fetched from peers", finality.finalized.height, chain.height());
+        }
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], finality }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![] }
+        let finality = Finality::load(&chain, None).expect("in-memory finality");
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], finality }
     }
 
     pub fn public_key(&self) -> &[u8] {
@@ -274,6 +282,7 @@ impl Node {
         }
         self.chain.apply_own_block(block.clone())?;
         self.prune_mempool();
+        self.refresh_finality();
         Ok(Some(block))
     }
 
@@ -284,6 +293,7 @@ impl Node {
             store.append_block(&block)?;
         }
         self.prune_mempool();
+        self.refresh_finality();
         Ok(())
     }
 
@@ -293,8 +303,11 @@ impl Node {
         if new_chain.genesis != self.chain.genesis {
             return Err(RJError::ConsensusError("different genesis".into()));
         }
-        if !crate::blockchain::chain::is_better_chain(new_chain.height(), &new_chain.latest_block().hash, self.chain.height(), &self.chain.latest_block().hash) {
-            return Err(RJError::ConsensusError("candidate chain is not better (longer, or same height with smaller head hash)".into()));
+        if self.finality.score(&new_chain).is_none() {
+            return Err(RJError::ConsensusError("candidate chain would revert a final block".into()));
+        }
+        if !self.prefers(&new_chain) {
+            return Err(RJError::ConsensusError("candidate chain is not better (newer justified block, longer, or same height with smaller head hash)".into()));
         }
         let mut common = 0usize;
         while common < self.chain.blocks.len() && common < new_chain.blocks.len() && self.chain.blocks[common].hash == new_chain.blocks[common].hash {
@@ -319,7 +332,64 @@ impl Node {
             }
         }
         self.prune_mempool();
+        self.refresh_finality();
         Ok(dropped)
+    }
+
+    /// Fork choice: never a chain that reverts our final block; then the chain with the newer
+    /// justified block; then the longer chain (tie-break: smaller head hash)
+    pub fn prefers(&self, cand: &Blockchain) -> bool {
+        let (Some(c), Some(m)) = (self.finality.score(cand), self.finality.score(&self.chain)) else { return false };
+        c > m || (c == m && crate::blockchain::chain::is_better_chain(cand.height(), &cand.latest_block().hash, self.chain.height(), &self.chain.latest_block().hash))
+    }
+
+    fn refresh_finality(&mut self) {
+        if let Some(msg) = self.finality.refresh(&self.chain) {
+            println!("{}", msg);
+        }
+    }
+
+    /// Validators: cast this epoch's vote when it is due (called several times per second)
+    pub fn tick_vote(&mut self, now_ms: i64) -> Option<Vote> {
+        let g = &self.chain.genesis;
+        self.finality.prune_window(finality::epoch_at(g, now_ms));
+        match self.finality.make_vote(&self.chain, &self.key, now_ms) {
+            Ok(Some(v)) => {
+                if self.outbox.len() < MAX_OUTBOX {
+                    self.outbox.push(serde_json::json!({ "method": "submitVotes", "params": { "votes": [v] } }));
+                }
+                self.refresh_finality();
+                Some(v)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!("❌ Vote failed: {}", e);
+                None
+            }
+        }
+    }
+
+    /// Votes from a peer: checks each one; new valid votes are passed on to our peers.
+    /// Returns (accepted, rejected).
+    pub fn receive_votes(&mut self, votes: Vec<Vote>, now_ms: i64) -> (usize, usize) {
+        let (mut ok, mut bad, mut fresh) = (0, 0, vec![]);
+        for v in votes.into_iter().take(finality::MAX_VOTES_PER_CALL) {
+            match self.finality.add_vote(v.clone(), &self.chain.genesis, now_ms) {
+                Ok(true) => {
+                    ok += 1;
+                    fresh.push(v);
+                }
+                Ok(false) => {}
+                Err(_) => bad += 1,
+            }
+        }
+        if !fresh.is_empty() {
+            if self.outbox.len() < MAX_OUTBOX {
+                self.outbox.push(serde_json::json!({ "method": "submitVotes", "params": { "votes": fresh } }));
+            }
+            self.refresh_finality();
+        }
+        (ok, bad)
     }
 
     fn prune_mempool(&mut self) {
