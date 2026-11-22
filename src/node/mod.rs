@@ -49,6 +49,10 @@ pub struct Node {
     pub outbox: Vec<serde_json::Value>,
     /// Bekannte Peers (nur zur Anzeige)
     pub peers: Vec<String>,
+    /// addresses handed out by getPeers (kept up to date by the network task)
+    pub peer_share: Vec<String>,
+    /// URLs that announced themselves via RPC, waiting to be verified by the network task
+    pub announced: Vec<String>,
     /// BFT finality (votes of the validators, final block)
     pub finality: Finality,
 }
@@ -76,13 +80,13 @@ impl Node {
         if finality.finalized.height > chain.height() {
             eprintln!("⚠️  The final block {} is above the stored chain (height {}) – the missing blocks are fetched from peers", finality.finalized.height, chain.height());
         }
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], finality }, truncated))
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
         let finality = Finality::load(&chain, None).expect("in-memory finality");
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], finality }
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality }
     }
 
     pub fn public_key(&self) -> &[u8] {
@@ -92,7 +96,7 @@ impl Node {
     fn mempool_push(&mut self, tx: Transaction, h: Hash) {
         self.mempool_set.insert(h);
         self.pending_nonces.insert((tx.from, tx.nonce));
-        *self.pending_cost.entry(tx.from).or_insert(0) += tx.total_cost().unwrap_or(u64::MAX) as u128;
+        *self.pending_cost.entry(tx.from).or_insert(0) += tx.rjc_spend().unwrap_or(u64::MAX) as u128;
         self.mempool_hashes.push(h);
         self.mempool_txs.push(tx);
     }
@@ -101,7 +105,7 @@ impl Node {
         self.pending_nonces = self.mempool_txs.iter().map(|t| (t.from, t.nonce)).collect();
         self.pending_cost.clear();
         for t in &self.mempool_txs {
-            *self.pending_cost.entry(t.from).or_insert(0) += t.total_cost().unwrap_or(u64::MAX) as u128;
+            *self.pending_cost.entry(t.from).or_insert(0) += t.rjc_spend().unwrap_or(u64::MAX) as u128;
         }
     }
     pub fn mempool_contains(&self, h: &Hash) -> bool {
@@ -132,7 +136,7 @@ impl Node {
                     return Err(RJError::InvalidTransaction(format!("Token symbol {} is already taken", symbol)));
                 }
             }
-            a if !a.is_transfer() => {
+            a if !a.is_transfer() && a.symbol().is_some() => {
                 let sym = a.symbol().unwrap_or("");
                 if !self.chain.tokens.contains_key(sym) {
                     return Err(RJError::InvalidTransaction(format!("Unknown token {}", sym)));
@@ -153,7 +157,7 @@ impl Node {
         }
         // The balance must cover this and every other waiting transaction of the sender –
         // otherwise addresses without funds could fill the mempool for free.
-        let need = tx.total_cost()? as u128 + self.pending_cost.get(&tx.from).copied().unwrap_or(0);
+        let need = tx.rjc_spend()? as u128 + self.pending_cost.get(&tx.from).copied().unwrap_or(0);
         if need > self.chain.get_balance(&tx.from) as u128 {
             return Err(RJError::InvalidTransaction("Insufficient balance (including your pending transactions)".into()));
         }
@@ -259,7 +263,7 @@ impl Node {
             return Ok(None);
         }
         let producer_addr = public_key_to_address(&self.key.public_key);
-        let txs = self.chain.select_valid_transactions(&self.mempool_txs, &producer_addr);
+        let txs = self.chain.select_valid_transactions(&self.mempool_txs, &producer_addr, now);
         let mut records: Vec<Record> = Vec::new();
         for r in &self.mempool_records {
             if records.len() >= crate::blockchain::chain::MAX_RECORDS_PER_BLOCK {
@@ -371,6 +375,15 @@ impl Node {
 
     /// Votes from a peer: checks each one; new valid votes are passed on to our peers.
     /// Returns (accepted, rejected).
+    /// A peer's finality certificate (see Finality::add_certificate)
+    pub fn receive_certificate(&mut self, votes: &[Vote], now_ms: i64) -> bool {
+        let ok = self.finality.add_certificate(votes, &self.chain.genesis, now_ms);
+        if ok {
+            self.refresh_finality();
+        }
+        ok
+    }
+
     pub fn receive_votes(&mut self, votes: Vec<Vote>, now_ms: i64) -> (usize, usize) {
         let (mut ok, mut bad, mut fresh) = (0, 0, vec![]);
         for v in votes.into_iter().take(finality::MAX_VOTES_PER_CALL) {

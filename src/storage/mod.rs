@@ -33,6 +33,10 @@ mod bin {
         TokenTransfer { symbol: String, amount: u64 },
         TokenMint { symbol: String, amount: u64 },
         TokenBurn { symbol: String, amount: u64 },
+        // new variants only at the end (bincode stores the variant index)
+        HtlcLock { asset: String, amount: u64, hashlock: Vec<u8>, timelock: i64 },
+        HtlcClaim { id: Hash, preimage: Vec<u8> },
+        HtlcRefund { id: Hash },
     }
     #[derive(Serialize, Deserialize)]
     struct BinTx {
@@ -54,6 +58,9 @@ mod bin {
             TxAction::TokenTransfer { symbol, amount } => BinAction::TokenTransfer { symbol: symbol.clone(), amount: *amount },
             TxAction::TokenMint { symbol, amount } => BinAction::TokenMint { symbol: symbol.clone(), amount: *amount },
             TxAction::TokenBurn { symbol, amount } => BinAction::TokenBurn { symbol: symbol.clone(), amount: *amount },
+            TxAction::HtlcLock { asset, amount, hashlock, timelock } => BinAction::HtlcLock { asset: asset.clone(), amount: *amount, hashlock: hashlock.clone(), timelock: *timelock },
+            TxAction::HtlcClaim { id, preimage } => BinAction::HtlcClaim { id: *id, preimage: preimage.clone() },
+            TxAction::HtlcRefund { id } => BinAction::HtlcRefund { id: *id },
         };
         BinTx { chain_id: t.chain_id.clone(), from: t.from, to: t.to, amount: t.amount, fee: t.fee, nonce: t.nonce, timestamp: t.timestamp,
             signature: t.signature.clone(), public_key: t.public_key.clone(), action }
@@ -65,6 +72,9 @@ mod bin {
             BinAction::TokenTransfer { symbol, amount } => TxAction::TokenTransfer { symbol, amount },
             BinAction::TokenMint { symbol, amount } => TxAction::TokenMint { symbol, amount },
             BinAction::TokenBurn { symbol, amount } => TxAction::TokenBurn { symbol, amount },
+            BinAction::HtlcLock { asset, amount, hashlock, timelock } => TxAction::HtlcLock { asset, amount, hashlock, timelock },
+            BinAction::HtlcClaim { id, preimage } => TxAction::HtlcClaim { id, preimage },
+            BinAction::HtlcRefund { id } => TxAction::HtlcRefund { id },
         };
         Transaction { chain_id: b.chain_id, from: b.from, to: b.to, amount: b.amount, fee: b.fee, nonce: b.nonce, timestamp: b.timestamp,
             signature: b.signature, public_key: b.public_key, action }
@@ -368,4 +378,25 @@ mod tests {
         assert!(store.load_key().is_err());
         fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn test_htlc_tx_roundtrip_binary() {
+        let kp = crate::crypto::KeyPair::generate();
+        let from = crate::crypto::public_key_to_address(&kp.public_key);
+        let mut b = Block::new(1, 5, crate::Hash::zero(), vec![], vec![]);
+        for (n, a) in [
+            TxAction::HtlcLock { asset: "RJC".into(), amount: 5, hashlock: vec![9; 32], timelock: 99 },
+            TxAction::HtlcClaim { id: crate::crypto::hash_sha512(b"x"), preimage: b"secret".to_vec() },
+            TxAction::HtlcRefund { id: crate::crypto::hash_sha512(b"y") },
+        ].into_iter().enumerate() {
+            let mut t = Transaction::new_token("test", from, [2u8; 32], a, 1, n as u64);
+            t.sign(&kp).unwrap();
+            b.transactions.push(t);
+        }
+        let enc = bin::encode(&b).unwrap();
+        let back = bin::decode(&enc[4..]).unwrap();
+        assert_eq!(back.transactions, b.transactions);
+        assert!(back.transactions.iter().all(|t| t.validate().is_ok()));
+    }
+
 }

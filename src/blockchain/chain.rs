@@ -1,6 +1,6 @@
 use super::genesis::GenesisConfig;
 use super::{Block, Record, Transaction, TxAction};
-use super::transaction::MAX_TOKEN_SUPPLY;
+use super::transaction::{htlc_activation, htlc_id, sha256, HTLC_MAX_SECS, HTLC_MIN_SECS, MAX_TOKEN_SUPPLY};
 use crate::consensus;
 use crate::crypto::{public_key_to_address, KeyPair};
 use crate::{Address, Hash, RJError, Result};
@@ -39,6 +39,29 @@ pub struct TokenInfo {
     pub created_height: u64,
 }
 
+/// A hash time lock (see TxAction::HtlcLock). Kept after claim/refund so anyone can read the
+/// revealed secret (the other side of an atomic swap needs it).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Htlc {
+    pub id: Hash,
+    #[serde(with = "crate::hexaddr")]
+    pub sender: Address,
+    #[serde(with = "crate::hexaddr")]
+    pub recipient: Address,
+    pub asset: String,
+    #[serde(with = "crate::u64str")]
+    pub amount: u64,
+    #[serde(with = "crate::hexbytes")]
+    pub hashlock: Vec<u8>,
+    pub timelock: i64,
+    /// "open", "claimed" or "refunded"
+    pub state: &'static str,
+    #[serde(with = "crate::hexbytes")]
+    pub preimage: Vec<u8>,
+    pub created_height: u64,
+    pub closed_height: Option<u64>,
+}
+
 /// Veränderlicher Zustand, auf den Transaktionen angewendet werden
 #[derive(Clone, Default)]
 pub struct Ledger {
@@ -46,6 +69,7 @@ pub struct Ledger {
     pub nonces: HashMap<Address, u64>,
     pub tokens: HashMap<String, TokenInfo>,
     pub token_balances: HashMap<(String, Address), u64>,
+    pub htlcs: HashMap<Hash, Htlc>,
 }
 
 pub struct Blockchain {
@@ -54,6 +78,7 @@ pub struct Blockchain {
     pub nonces: HashMap<Address, u64>,
     pub tokens: HashMap<String, TokenInfo>,
     pub token_balances: HashMap<(String, Address), u64>,
+    pub htlcs: HashMap<Hash, Htlc>,
     pub genesis: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
@@ -79,6 +104,7 @@ impl Blockchain {
             nonces: HashMap::new(),
             tokens: HashMap::new(),
             token_balances: HashMap::new(),
+            htlcs: HashMap::new(),
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
@@ -131,10 +157,22 @@ impl Blockchain {
             if let Some(b) = diff.balances.get(&a).or_else(|| self.balances.get(&a)) { l.balances.insert(a, *b); }
             if let Some(n) = diff.nonces.get(&a).or_else(|| self.nonces.get(&a)) { l.nonces.insert(a, *n); }
         }
-        if let Some(sym) = tx.action.symbol() {
-            if let Some(t) = diff.tokens.get(sym).or_else(|| self.tokens.get(sym)) { l.tokens.insert(sym.to_string(), t.clone()); }
+        let mut sym = tx.action.symbol().map(str::to_string);
+        let hid = match &tx.action {
+            TxAction::HtlcLock { .. } => Some(htlc_id(&tx.chain_id, &tx.from, tx.nonce)),
+            TxAction::HtlcClaim { id, .. } | TxAction::HtlcRefund { id } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = hid {
+            if let Some(h) = diff.htlcs.get(&id).or_else(|| self.htlcs.get(&id)) {
+                if h.asset != "RJC" { sym = Some(h.asset.clone()); }
+                l.htlcs.insert(id, h.clone());
+            }
+        }
+        if let Some(sym) = sym {
+            if let Some(t) = diff.tokens.get(&sym).or_else(|| self.tokens.get(&sym)) { l.tokens.insert(sym.clone(), t.clone()); }
             for a in [tx.from, tx.to] {
-                let k = (sym.to_string(), a);
+                let k = (sym.clone(), a);
                 if let Some(b) = diff.token_balances.get(&k).or_else(|| self.token_balances.get(&k)) { l.token_balances.insert(k, *b); }
             }
         }
@@ -145,9 +183,17 @@ impl Blockchain {
         diff.nonces.extend(l.nonces);
         diff.tokens.extend(l.tokens);
         diff.token_balances.extend(l.token_balances);
+        diff.htlcs.extend(l.htlcs);
     }
+    /// All RJC: balances plus RJC held in open locks
     pub fn total_supply(&self) -> u64 {
-        self.balances.values().sum()
+        self.balances.values().sum::<u64>() + self.htlcs.values().filter(|h| h.state == "open" && h.asset == "RJC").map(|h| h.amount).sum::<u64>()
+    }
+    /// Locks where the address is sender or recipient, newest first
+    pub fn htlcs_of(&self, a: &Address) -> Vec<&Htlc> {
+        let mut v: Vec<&Htlc> = self.htlcs.values().filter(|h| h.sender == *a || h.recipient == *a).collect();
+        v.sort_by(|x, y| y.created_height.cmp(&x.created_height));
+        v
     }
     pub fn get_record(&self, h: &Hash) -> Option<(&Block, &Record)> {
         let (bh, i) = *self.record_index.get(h)?;
@@ -162,11 +208,11 @@ impl Blockchain {
 
     /// Applies transactions in order without changing the chain. Returns only the changed
     /// entries (a diff on top of the current state).
-    fn simulate(&self, txs: &[Transaction], producer_addr: &Address, height: u64) -> Result<Ledger> {
+    fn simulate(&self, txs: &[Transaction], producer_addr: &Address, height: u64, time: i64) -> Result<Ledger> {
         let mut diff = Ledger::default();
         for tx in txs {
             let mut l = self.touched(&diff, tx, producer_addr);
-            Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height)?;
+            Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height, time)?;
             Self::merge(&mut diff, l);
         }
         Ok(diff)
@@ -176,7 +222,8 @@ impl Blockchain {
         map_val.checked_add(v).ok_or_else(|| RJError::InvalidTransaction("Balance overflow".into()))
     }
 
-    fn apply_tx(g: &GenesisConfig, l: &mut Ledger, tx: &Transaction, producer_addr: &Address, height: u64) -> Result<()> {
+    /// `time` = the block's timestamp (HTLC time locks are checked against it)
+    fn apply_tx(g: &GenesisConfig, l: &mut Ledger, tx: &Transaction, producer_addr: &Address, height: u64, time: i64) -> Result<()> {
         let bad = |m: String| Err(RJError::InvalidTransaction(m));
         if tx.chain_id != g.chain_id {
             return bad(format!("Wrong chain id: expected {}, got {}", g.chain_id, tx.chain_id));
@@ -186,6 +233,9 @@ impl Blockchain {
         }
         if matches!(tx.action, TxAction::TokenCreate { .. }) && tx.fee < g.token_create_fee {
             return bad(format!("Creating a token needs a fee of at least {}", g.token_create_fee));
+        }
+        if tx.action.is_htlc() && height < htlc_activation(&g.chain_id) {
+            return bad("HTLCs are not active on this network yet".into());
         }
         let expected = *l.nonces.get(&tx.from).unwrap_or(&0);
         if tx.nonce != expected {
@@ -259,8 +309,80 @@ impl Blockchain {
                 let t = l.tokens.get_mut(symbol).unwrap();
                 t.supply -= amount;
             }
+            TxAction::HtlcLock { asset, amount, hashlock, timelock } => {
+                if *timelock < time + HTLC_MIN_SECS || *timelock > time + HTLC_MAX_SECS {
+                    return bad(format!("HTLC timelock must be {} s to 365 days after the block time", HTLC_MIN_SECS));
+                }
+                let id = htlc_id(&tx.chain_id, &tx.from, tx.nonce);
+                if l.htlcs.contains_key(&id) {
+                    return bad("HTLC already exists".into());
+                }
+                if asset == "RJC" {
+                    // the locked RJC come out of the sender's balance together with the fee
+                    let need = cost.checked_add(*amount).ok_or_else(|| RJError::InvalidTransaction("Amount overflow".into()))?;
+                    if bal < need {
+                        return bad("Insufficient balance".into());
+                    }
+                    l.balances.insert(tx.from, bal - *amount);
+                } else {
+                    if !l.tokens.contains_key(asset) {
+                        return bad(format!("Unknown token {}", asset));
+                    }
+                    let kf = (asset.clone(), tx.from);
+                    let have = *l.token_balances.get(&kf).unwrap_or(&0);
+                    if have < *amount {
+                        return bad(format!("Insufficient {} balance", asset));
+                    }
+                    l.token_balances.insert(kf, have - amount);
+                }
+                l.htlcs.insert(id, Htlc {
+                    id, sender: tx.from, recipient: tx.to, asset: asset.clone(), amount: *amount, hashlock: hashlock.clone(),
+                    timelock: *timelock, state: "open", preimage: vec![], created_height: height, closed_height: None,
+                });
+            }
+            TxAction::HtlcClaim { .. } | TxAction::HtlcRefund { .. } => {
+                let (id, claim) = match &tx.action { TxAction::HtlcClaim { id, .. } => (*id, true), TxAction::HtlcRefund { id } => (*id, false), _ => unreachable!() };
+                let mut h = match l.htlcs.get(&id) { Some(h) => h.clone(), None => return bad("Unknown HTLC".into()) };
+                if h.state != "open" {
+                    return bad(format!("HTLC already {}", h.state));
+                }
+                if claim {
+                    let TxAction::HtlcClaim { preimage, .. } = &tx.action else { unreachable!() };
+                    if time >= h.timelock {
+                        return bad("HTLC expired – only a refund to the sender is possible".into());
+                    }
+                    if sha256(preimage).as_slice() != h.hashlock.as_slice() {
+                        return bad("Wrong HTLC secret".into());
+                    }
+                    if tx.to != h.recipient {
+                        return bad("HTLC claim: 'to' must be the lock's recipient".into());
+                    }
+                    h.preimage = preimage.clone();
+                    h.state = "claimed";
+                } else {
+                    if time < h.timelock {
+                        return bad("HTLC not expired yet".into());
+                    }
+                    if tx.to != h.sender {
+                        return bad("HTLC refund: 'to' must be the lock's sender".into());
+                    }
+                    h.state = "refunded";
+                }
+                h.closed_height = Some(height);
+                // pay out to tx.to (recipient or sender); the fee payer's RJC is handled below
+                if h.asset == "RJC" {
+                    let v = Self::add(l.balances.get(&tx.to).copied().unwrap_or(0), h.amount)?;
+                    l.balances.insert(tx.to, v);
+                } else {
+                    let k = (h.asset.clone(), tx.to);
+                    let v = Self::add(*l.token_balances.get(&k).unwrap_or(&0), h.amount)?;
+                    l.token_balances.insert(k, v);
+                }
+                l.htlcs.insert(id, h);
+            }
         }
-        // RJC bewegen
+        // RJC bewegen (read again: an HTLC payout to the sender itself may have changed it)
+        let bal = *l.balances.get(&tx.from).unwrap_or(&0);
         l.balances.insert(tx.from, bal - cost);
         if tx.amount > 0 {
             let to_bal = Self::add(l.balances.get(&tx.to).copied().unwrap_or(0), tx.amount)?;
@@ -336,13 +458,14 @@ impl Blockchain {
             }
         }
         let producer_addr = public_key_to_address(&block.producer);
-        let l = self.simulate(&block.transactions, &producer_addr, block.height)?;
+        let l = self.simulate(&block.transactions, &producer_addr, block.height, block.timestamp)?;
 
         // Übernehmen (only the changed entries)
         self.balances.extend(l.balances);
         self.nonces.extend(l.nonces);
         self.tokens.extend(l.tokens);
         self.token_balances.extend(l.token_balances);
+        self.htlcs.extend(l.htlcs);
         for (i, h) in tx_hashes.into_iter().enumerate() {
             self.tx_index.insert(h, (block.height, i));
         }
@@ -358,27 +481,20 @@ impl Blockchain {
     /// The signature is NOT checked here – callers pass transactions that already went through
     /// `tx.validate()` (submit path, mempool).
     pub fn check_transaction(&self, tx: &Transaction) -> Result<()> {
-        let mut l = Ledger { balances: HashMap::new(), nonces: HashMap::new(), tokens: HashMap::new(), token_balances: HashMap::new() };
-        // nur die betroffenen Einträge kopieren (statt des ganzen Zustands)
-        for a in [tx.from, tx.to] {
-            if let Some(b) = self.balances.get(&a) { l.balances.insert(a, *b); }
-            if let Some(n) = self.nonces.get(&a) { l.nonces.insert(a, *n); }
-        }
-        if let Some(sym) = tx.action.symbol() {
-            if let Some(t) = self.tokens.get(sym) { l.tokens.insert(sym.to_string(), t.clone()); }
-            for a in [tx.from, tx.to] {
-                if let Some(b) = self.token_balances.get(&(sym.to_string(), a)) { l.token_balances.insert((sym.to_string(), a), *b); }
-            }
-        }
-        Self::apply_tx(&self.genesis, &mut l, tx, &[0u8; 32], self.height() + 1)
+        // only the entries the tx can touch (instead of the whole state)
+        let mut l = self.touched(&Ledger::default(), tx, &[0u8; 32]);
+        let time = chrono::Utc::now().timestamp().max(self.latest_block().timestamp);
+        Self::apply_tx(&self.genesis, &mut l, tx, &[0u8; 32], self.height() + 1, time)
     }
 
     /// Wählt aus Kandidaten die Transaktionen, die nacheinander gültig sind (ungültige werden übersprungen).
     /// Candidates come from the mempool, whose signatures were verified on submit; the block is
     /// fully verified again by apply_block. Already included txs fail the nonce check.
-    pub fn select_valid_transactions(&self, candidates: &[Transaction], producer_addr: &Address) -> Vec<Transaction> {
+    /// `time` = the timestamp the block will get.
+    pub fn select_valid_transactions(&self, candidates: &[Transaction], producer_addr: &Address, time: i64) -> Vec<Transaction> {
         let mut diff = Ledger::default();
         let height = self.height() + 1;
+        let time = time.max(self.latest_block().timestamp);
         let mut out = Vec::new();
         let mut sorted: Vec<&Transaction> = candidates.iter().collect();
         sorted.sort_by(|a, b| a.from.cmp(&b.from).then(a.nonce.cmp(&b.nonce)));
@@ -387,7 +503,7 @@ impl Blockchain {
                 break;
             }
             let mut l = self.touched(&diff, tx, producer_addr);
-            if Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height).is_ok() {
+            if Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height, time).is_ok() {
                 Self::merge(&mut diff, l);
                 out.push(tx.clone());
             }
@@ -492,7 +608,7 @@ mod tests {
         assert_eq!(s.chain.height(), 0, "failed block must not change state");
         assert_eq!(s.chain.total_supply(), 1000);
         // Auswahl lässt nur die gültige zu
-        let sel = s.chain.select_valid_transactions(&[a, b], &[0u8; 32]);
+        let sel = s.chain.select_valid_transactions(&[a, b], &[0u8; 32], chrono::Utc::now().timestamp());
         assert_eq!(sel.len(), 1);
     }
 
@@ -659,7 +775,7 @@ mod tests {
         let b = ttx(&ak, m_addr, TxAction::TokenTransfer { symbol: "ABC".into(), amount: 80 }, 0, 3);
         assert!(produce(&mut s, vec![a.clone(), b.clone()], vec![]).is_err());
         // Auswahl für einen Block überspringt die ungültige
-        let sel = s.chain.select_valid_transactions(&[a, b], &public_key_to_address(&s.auth.public_key));
+        let sel = s.chain.select_valid_transactions(&[a, b], &public_key_to_address(&s.auth.public_key), chrono::Utc::now().timestamp());
         assert_eq!(sel.len(), 1);
         assert_eq!(s.chain.get_token_balance("ABC", &alice), 100, "nothing applied by failed blocks");
     }
@@ -693,4 +809,95 @@ mod tests {
         assert_eq!(back, tok);
         assert!(back.validate().is_ok());
     }
+
+    // ── HTLC ──
+    fn produce_at(s: &mut Setup, txs: Vec<Transaction>, ts: i64) -> Result<()> {
+        let b = s.chain.build_block(&s.auth, txs, vec![], ts)?;
+        s.chain.apply_block(b, true)
+    }
+    fn lock(kp: &KeyPair, to: Address, asset: &str, amount: u64, secret: &[u8], timelock: i64, nonce: u64) -> Transaction {
+        ttx(kp, to, TxAction::HtlcLock { asset: asset.into(), amount, hashlock: sha256(secret).to_vec(), timelock }, 1, nonce)
+    }
+
+    #[test]
+    fn test_htlc_claim_with_secret() {
+        let mut s = setup();
+        let ak = s.alice.clone();
+        let alice = public_key_to_address(&ak.public_key);
+        let bob_k = KeyPair::generate();
+        let bob = public_key_to_address(&bob_k.public_key);
+        let t0 = s.chain.latest_block().timestamp;
+        let supply = s.chain.total_supply();
+        // give bob a little RJC for fees
+        produce(&mut s, vec![tx(&ak, bob, 10, 1, 0)], vec![]).unwrap();
+        let secret = b"a secret only alice knows, 32 b!";
+        let lk = lock(&ak, bob, "RJC", 300, secret, t0 + 3600, 1);
+        let id = htlc_id("test", &alice, 1);
+        produce(&mut s, vec![lk], vec![]).unwrap();
+        assert_eq!(s.chain.get_balance(&alice), 1000 - 11 - 301);
+        assert_eq!(s.chain.htlcs[&id].state, "open");
+        assert_eq!(s.chain.total_supply(), supply, "locked RJC still count");
+        // refund before expiry, wrong secret, wrong payee → rejected
+        assert!(produce(&mut s, vec![ttx(&ak, alice, TxAction::HtlcRefund { id }, 1, 2)], vec![]).is_err());
+        assert!(produce(&mut s, vec![ttx(&bob_k, bob, TxAction::HtlcClaim { id, preimage: b"guess".to_vec() }, 1, 0)], vec![]).is_err());
+        assert!(produce(&mut s, vec![ttx(&bob_k, alice, TxAction::HtlcClaim { id, preimage: secret.to_vec() }, 1, 0)], vec![]).is_err());
+        // bob claims: funds to bob, secret now public
+        produce(&mut s, vec![ttx(&bob_k, bob, TxAction::HtlcClaim { id, preimage: secret.to_vec() }, 1, 0)], vec![]).unwrap();
+        assert_eq!(s.chain.get_balance(&bob), 10 - 1 + 300);
+        let h = &s.chain.htlcs[&id];
+        assert_eq!((h.state, h.preimage.as_slice()), ("claimed", secret.as_slice()));
+        assert_eq!(s.chain.total_supply(), supply);
+        // no second payout, no refund after claim
+        assert!(produce(&mut s, vec![ttx(&bob_k, bob, TxAction::HtlcClaim { id, preimage: secret.to_vec() }, 1, 1)], vec![]).is_err());
+        assert!(produce_at(&mut s, vec![ttx(&ak, alice, TxAction::HtlcRefund { id }, 1, 2)], t0 + 7200).is_err());
+        assert_eq!(s.chain.htlcs_of(&bob).len(), 1);
+    }
+
+    #[test]
+    fn test_htlc_refund_after_expiry_and_token_lock() {
+        let mut s = setup();
+        let ak = s.alice.clone();
+        let alice = public_key_to_address(&ak.public_key);
+        let bob_k = KeyPair::generate();
+        let bob = public_key_to_address(&bob_k.public_key);
+        let t0 = s.chain.latest_block().timestamp;
+        produce(&mut s, vec![ttx(&ak, alice, create("USDT", 1_000, false), 10, 0), tx(&ak, bob, 10, 1, 1)], vec![]).unwrap();
+        let lk = lock(&ak, bob, "USDT", 400, b"s3cret", t0 + 600, 2);
+        let id = htlc_id("test", &alice, 2);
+        // a timelock too close or too far is refused
+        assert!(produce(&mut s, vec![lock(&ak, bob, "USDT", 400, b"s3cret", t0 + 30, 2)], vec![]).is_err());
+        assert!(produce(&mut s, vec![lock(&ak, bob, "USDT", 400, b"s3cret", t0 + 400 * 86400, 2)], vec![]).is_err());
+        assert!(produce(&mut s, vec![lock(&ak, bob, "USDT", 1_001, b"s3cret", t0 + 600, 2)], vec![]).is_err(), "more than owned");
+        produce(&mut s, vec![lk], vec![]).unwrap();
+        assert_eq!(s.chain.get_token_balance("USDT", &alice), 600);
+        // after expiry: claim refused, refund (sent by anyone, here bob) returns the tokens
+        assert!(produce_at(&mut s, vec![ttx(&bob_k, bob, TxAction::HtlcClaim { id, preimage: b"s3cret".to_vec() }, 1, 0)], t0 + 600).is_err());
+        assert!(produce_at(&mut s, vec![ttx(&bob_k, bob, TxAction::HtlcRefund { id }, 1, 0)], t0 + 600).is_err(), "refund goes to the sender only");
+        produce_at(&mut s, vec![ttx(&bob_k, alice, TxAction::HtlcRefund { id }, 1, 0)], t0 + 600).unwrap();
+        assert_eq!(s.chain.get_token_balance("USDT", &alice), 1_000);
+        assert_eq!(s.chain.get_token_balance("USDT", &bob), 0);
+        assert_eq!(s.chain.htlcs[&id].state, "refunded");
+        assert_eq!(s.chain.tokens["USDT"].supply, 1_000);
+        // the whole chain replays to the same state
+        let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+        assert_eq!(again.htlcs, s.chain.htlcs);
+    }
+
+    #[test]
+    fn test_htlc_off_on_existing_testnet() {
+        let auth = KeyPair::generate();
+        let alice = KeyPair::generate();
+        let a = public_key_to_address(&alice.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
+            authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
+            allocations: vec![Allocation { address: a, amount: 1000 }], message: "t".into(),
+        };
+        let chain = Blockchain::from_genesis(cfg).unwrap();
+        let mut t = Transaction::new_token("rj-testnet-2", a, [7u8; 32], TxAction::HtlcLock { asset: "RJC".into(), amount: 5, hashlock: vec![1; 32], timelock: 1_700_003_600 }, 1, 0);
+        t.sign(&alice).unwrap();
+        assert!(t.validate().is_ok());
+        assert!(chain.check_transaction(&t).unwrap_err().to_string().contains("not active"));
+    }
+
 }

@@ -7,6 +7,8 @@
 //! - Gossip: Neue Transaktionen und Records werden an alle Peers weitergereicht.
 //!
 //! Peers sind andere RJ-Chain-Nodes, z. B. `http://127.0.0.1:8546`.
+pub mod discovery;
+
 use crate::blockchain::{Block, Blockchain};
 use crate::node::Node;
 use serde_json::{json, Value};
@@ -27,7 +29,8 @@ pub const PUSH_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const GOSSIP_BATCH: usize = 200;
 
 pub struct Peers {
-    pub urls: Vec<String>,
+    /// seeds (--peer) + discovered peers
+    pub book: Mutex<discovery::PeerBook>,
     client: reqwest::Client,
     /// per peer: newest justified epoch we already fetched votes for (avoids pulling the same votes every second)
     pulled: Mutex<std::collections::HashMap<String, u64>>,
@@ -35,8 +38,26 @@ pub struct Peers {
 
 impl Peers {
     pub fn new(urls: Vec<String>) -> Self {
+        Self::with_discovery(urls, None, None)
+    }
+    /// `own` = our public URL (--advertise), `path` = where the address book is kept
+    pub fn with_discovery(seeds: Vec<String>, own: Option<String>, path: Option<std::path::PathBuf>) -> Self {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client");
-        Peers { urls, client, pulled: Mutex::new(Default::default()) }
+        Peers { book: Mutex::new(discovery::PeerBook::new(seeds, own, path)), client, pulled: Mutex::new(Default::default()) }
+    }
+    fn book(&self) -> std::sync::MutexGuard<'_, discovery::PeerBook> {
+        self.book.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// Everyone we talk to: seeds + active discovered peers
+    pub fn targets(&self) -> Vec<String> {
+        let b = self.book();
+        let mut v = b.seeds.clone();
+        v.extend(b.active.iter().filter(|a| !b.seeds.contains(a)).cloned());
+        v
+    }
+    pub fn is_empty(&self) -> bool {
+        let b = self.book();
+        b.seeds.is_empty() && b.known.is_empty() && b.own.is_empty()
     }
 
     async fn call(&self, peer: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -91,10 +112,15 @@ async fn pull_votes(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, info: &V
         pulled.insert(peer.to_string(), pj.epoch.max(pf.epoch));
     }
     let v = peers.call(peer, "getVotes", json!({ "fromEpoch": mf.epoch + 1 })).await?;
-    let mut votes: Vec<Vote> = serde_json::from_value(v["certificate"].clone()).unwrap_or_default();
-    votes.extend(serde_json::from_value::<Vec<Vote>>(v["votes"].clone()).unwrap_or_default());
+    let cert: Vec<Vote> = serde_json::from_value(v["certificate"].clone()).unwrap_or_default();
+    let votes: Vec<Vote> = serde_json::from_value(v["votes"].clone()).unwrap_or_default();
     // signatures are checked one by one inside (ML-DSA, cheap compared with a block)
-    let (ok, bad) = lock(node).receive_votes(votes, now_ms());
+    let mut n = lock(node);
+    if n.receive_certificate(&cert, now_ms()) {
+        println!("🗳  Finality certificate ({} signatures) fetched from {}", cert.len(), peer);
+    }
+    let (ok, bad) = n.receive_votes(votes, now_ms());
+    drop(n);
     if ok > 0 || bad > 0 {
         println!("🗳  {} vote(s) fetched from {}{}", ok, peer, if bad > 0 { format!(", {} rejected", bad) } else { String::new() });
     }
@@ -336,11 +362,12 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
 /// Sends a freshly produced block to all peers at once (in parallel), so the next validator
 /// has it before its own slot starts. The 1-s sync loop stays as the fallback.
 pub fn broadcast_block(peers: Arc<Peers>, block: Block) {
-    if peers.urls.is_empty() {
+    let targets = peers.targets();
+    if targets.is_empty() {
         return;
     }
     let params = json!({ "blocks": [block] });
-    for peer in peers.urls.clone() {
+    for peer in targets {
         let (p, params) = (peers.clone(), params.clone());
         tokio::spawn(async move {
             let _ = p.call(&peer, "submitBlocks", params).await;   // errors: sync loop catches up
@@ -348,9 +375,15 @@ pub fn broadcast_block(peers: Arc<Peers>, block: Block) {
     }
 }
 
-/// Hintergrund-Aufgaben: Sync (jede Sekunde) und Gossip (alle 300 ms)
+/// Errors that prove a peer is on another network or sends invalid data → ban; anything else
+/// (timeouts, connection errors) just counts as a failure
+fn is_misbehaviour(e: &str) -> bool {
+    e.contains("anderes Netz") || e.contains("Block rejected") || e.contains("Fork chain invalid")
+}
+
+/// Hintergrund-Aufgaben: Sync (jede Sekunde), Gossip (alle 300 ms) und Peer-Suche (alle 20 s)
 pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
-    if peers.urls.is_empty() {
+    if peers.is_empty() {
         // Ohne Peers nichts weitergeben – Warteschlange leeren, damit sie nicht wächst
         tokio::spawn(async move {
             let mut iv = tokio::time::interval(Duration::from_secs(2));
@@ -361,27 +394,58 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
         });
         return;
     }
+    spawn_discovery(node.clone(), peers.clone());
     let (n1, p1) = (node.clone(), peers.clone());
     tokio::spawn(async move {
         let mut last_err: std::collections::HashMap<String, String> = Default::default();
         let mut iv = tokio::time::interval(Duration::from_secs(1));
+        let mut tick: u64 = 0;
         loop {
             iv.tick().await;
-            for peer in &p1.urls {
+            tick += 1;
+            // Seeds every second while we know few other peers, later every 15 s (fallback) –
+            // plus 2 random active peers each second. Spreads the load over all public nodes.
+            let (seeds, active, healthy) = {
+                let b = p1.book();
+                (b.seeds.clone(), b.active.clone(), b.healthy_active())
+            };
+            let mut round: Vec<String> = Vec::new();
+            if healthy < 3 || tick % 15 == 0 {
+                round.extend(seeds.iter().cloned());
+            }
+            let mut pool: Vec<String> = active.into_iter().filter(|a| !seeds.contains(a)).collect();
+            for _ in 0..2 {
+                if pool.is_empty() {
+                    break;
+                }
+                round.push(pool.swap_remove(discovery::rand_below(pool.len())));
+            }
+            for peer in &round {
+                let now = now_ms();
                 match sync_with(&n1, &p1, peer).await {
-                    Ok(Some(msg)) => println!("{}", msg),
-                    Ok(None) => {
-                        if last_err.remove(peer).is_some() {
+                    Ok(r) => {
+                        p1.book().ok(peer, now);
+                        if let Some(msg) = r {
+                            println!("{}", msg);
+                        } else if last_err.remove(peer).is_some() {
                             println!("🔗 Peer {} reachable again", peer);
                         }
                     }
                     Err(e) => {
+                        if is_misbehaviour(&e) {
+                            p1.book().ban(peer, now);
+                        } else {
+                            p1.book().fail(peer, now);
+                        }
                         if last_err.get(peer) != Some(&e) {
                             eprintln!("⚠️  Peer {}: {}", peer, e);
                             last_err.insert(peer.clone(), e);
                         }
                     }
                 }
+            }
+            if last_err.len() > 1000 {
+                last_err.clear();
             }
         }
     });
@@ -398,7 +462,7 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
             let txs: Vec<Value> = txs.into_iter().map(|m| m["params"]["tx"].clone()).collect();
             let peers2 = peers.clone();
             // all peers in parallel
-            let jobs: Vec<_> = peers2.urls.clone().into_iter().map(|peer| {
+            let jobs: Vec<_> = peers2.targets().into_iter().map(|peer| {
                 let (p, txs, other) = (peers2.clone(), txs.clone(), other.clone());
                 tokio::spawn(async move {
                     // "best effort": Duplikate lehnt der Peer ab; was verloren geht, kommt spätestens mit dem Block
@@ -419,6 +483,96 @@ pub fn spawn(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
             for j in jobs {
                 let _ = j.await;
             }
+        }
+    });
+}
+
+/// Peer search: verify announced/shared addresses, ask peers for more, announce ourselves,
+/// rotate the active set and save the address book
+fn spawn_discovery(node: Arc<Mutex<Node>>, peers: Arc<Peers>) {
+    tokio::spawn(async move {
+        let (genesis_hash, my_addr) = {
+            let n = lock(&node);
+            (n.chain.blocks[0].hash.to_hex(), crate::crypto::address_to_string(&crate::crypto::public_key_to_address(n.public_key())))
+        };
+        // RJ_DISCOVERY_SECS: shorter rounds for tests (default 20 s)
+        let secs = std::env::var("RJ_DISCOVERY_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(20).max(1);
+        let mut iv = tokio::time::interval(Duration::from_secs(secs));
+        let mut round: u64 = 0;
+        loop {
+            iv.tick().await;
+            let now = now_ms();
+            // addresses that announced themselves via RPC
+            let announced: Vec<String> = std::mem::take(&mut lock(&node).announced);
+            {
+                let mut b = peers.book();
+                for a in &announced {
+                    b.add_candidate(a, now);
+                }
+            }
+            // every minute: ask one random peer for its peer list
+            if round % 3 == 0 {
+                let t = peers.targets();
+                if !t.is_empty() {
+                    let peer = t[discovery::rand_below(t.len())].clone();
+                    if let Ok(v) = peers.call(&peer, "getPeers", json!({})).await {
+                        let mut b = peers.book();
+                        for u in v["peers"].as_array().into_iter().flatten().take(discovery::SHARE + 10) {
+                            if let Some(u) = u.as_str() {
+                                b.add_candidate(u, now);
+                            }
+                        }
+                    }
+                }
+            }
+            // verify up to 4 candidates: public address, reachable, same network, not ourselves
+            for _ in 0..4 {
+                let Some(c) = peers.book().next_candidate() else { break };
+                if let Err(e) = discovery::resolves_public(&c).await {
+                    let _ = e;
+                    continue;
+                }
+                match peers.call(&c, "getChainInfo", json!({})).await {
+                    Ok(info) if info["genesisHash"].as_str() == Some(genesis_hash.as_str()) => {
+                        if info["nodeAddress"].as_str() == Some(my_addr.as_str()) {
+                            peers.book().is_self(&c);
+                        } else {
+                            peers.book().verified(&c, now_ms());
+                            println!("🌍 New peer {}", c);
+                        }
+                    }
+                    Ok(_) => peers.book().ban(&c, now_ms()),
+                    Err(_) => {}
+                }
+            }
+            // announce our own public URL every 10 minutes
+            let own: Vec<String> = peers.book().own.iter().cloned().collect();
+            if round % 30 == 1 && !own.is_empty() {
+                let mut t = peers.targets();
+                for _ in 0..3 {
+                    if t.is_empty() {
+                        break;
+                    }
+                    let p = t.swap_remove(discovery::rand_below(t.len()));
+                    for o in &own {
+                        let _ = peers.call(&p, "announce", json!({ "url": o })).await;
+                    }
+                }
+            }
+            {
+                let mut b = peers.book();
+                b.refresh_active(round % 30 == 29); // swap one active peer every 10 minutes
+                if round % 3 == 2 {
+                    b.save();
+                }
+                let share = b.share(now_ms());
+                drop(b);
+                let targets = peers.targets();
+                let mut n = lock(&node);
+                n.peer_share = share;
+                n.peers = targets;
+            }
+            round += 1;
         }
     });
 }

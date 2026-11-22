@@ -92,6 +92,44 @@ enum Commands {
         #[arg(long, default_value = "0.0001")]
         fee: String,
     },
+    /// New random secret for an HTLC (keep it private until you claim) and its SHA-256 hash
+    HtlcSecret,
+    /// Lock RJC or tokens for someone: htlc-lock RJabc… 25 --hash <sha256> --expires 24h [--asset USDT]
+    HtlcLock {
+        to: String,
+        amount: String,
+        /// SHA-256 of the secret (hex, 64 characters)
+        #[arg(long)]
+        hash: String,
+        /// how long the recipient has to claim: e.g. 30m, 12h, 2d (or a unix time)
+        #[arg(long, default_value = "24h")]
+        expires: String,
+        /// RJC (default) or a token symbol
+        #[arg(long, default_value = "RJC")]
+        asset: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Claim a lock with its secret (pays out to the lock's recipient)
+    HtlcClaim {
+        id: String,
+        /// the secret (hex)
+        secret: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Return an expired lock to its sender
+    HtlcRefund {
+        id: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Show one lock, or all locks of an address: htlc <id> | htlc --address RJ…
+    Htlc {
+        id: Option<String>,
+        #[arg(long)]
+        address: Option<String>,
+    },
     /// Burn your own tokens
     TokenBurn {
         symbol: String,
@@ -139,6 +177,39 @@ async fn submit_token(rpc: &str, kp: &KeyPair, to: [u8; 32], action: TxAction, f
 async fn token_decimals(rpc: &str, symbol: &str) -> Result<u8, String> {
     let t = call(rpc, "getToken", json!({ "symbol": symbol })).await?;
     Ok(t["decimals"].as_u64().unwrap_or(0) as u8)
+}
+
+
+/// "30m", "12h", "2d", "90s" → seconds from now; a plain number > 1e9 is a unix time
+fn parse_expiry(s: &str, now: i64) -> Option<i64> {
+    let s = s.trim();
+    if let Ok(v) = s.parse::<i64>() {
+        return Some(if v > 1_000_000_000 { v } else { now + v });
+    }
+    let (num, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: i64 = num.parse().ok()?;
+    let mult = match unit { "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, _ => return None };
+    Some(now + n.checked_mul(mult)?)
+}
+
+fn htlc_line(h: &Value, dec: u8) -> String {
+    let amt = h["amount"].as_str().and_then(|a| a.parse::<u64>().ok()).unwrap_or(0);
+    let when = chrono::DateTime::from_timestamp(h["timelock"].as_i64().unwrap_or(0), 0).map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
+    let state = match (h["state"].as_str().unwrap_or(""), h["expired"].as_bool().unwrap_or(false)) {
+        ("open", true) => "open – EXPIRED (sender can refund)".to_string(),
+        (st, _) => st.to_string(),
+    };
+    let mut out = format!("🔒 {} {}  {}\n   from {}\n   to   {}\n   hash {}\n   expires {}  ·  {}",
+        format_units(amt, dec), h["asset"].as_str().unwrap_or(""), h["id"].as_str().unwrap_or(""),
+        h["sender"].as_str().unwrap_or(""), h["recipient"].as_str().unwrap_or(""), h["hashlock"].as_str().unwrap_or(""), when, state);
+    if h["state"] == "claimed" {
+        out += &format!("\n   secret {}", h["preimage"].as_str().unwrap_or(""));
+    }
+    out
+}
+
+async fn asset_decimals(rpc: &str, asset: &str) -> Result<u8, String> {
+    if asset == "RJC" { Ok(8) } else { token_decimals(rpc, asset).await }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -334,6 +405,78 @@ async fn run(cli: Cli) -> i32 {
                 println!("➕ {} {} minted", amount, symbol);
                 println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
             })
+        }
+        Commands::HtlcSecret => {
+            let mut secret = [0u8; 32];
+            if getrandom::getrandom(&mut secret).is_err() { eprintln!("❌ No random source"); return 1; }
+            println!("🔑 Secret (keep it private until you claim):\n   {}", hex::encode(secret));
+            println!("🔒 Hash (give this to the other side, use it in htlc-lock --hash):\n   {}", hex::encode(rj_chain::blockchain::transaction::sha256(&secret)));
+            Ok(())
+        }
+        Commands::HtlcLock { to, amount, hash, expires, asset, fee } => {
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let asset = asset.to_uppercase();
+            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Invalid recipient address"); return 1; };
+            let hashlock = match hex::decode(hash.trim().trim_start_matches("0x")) { Ok(h) if h.len() == 32 => h, _ => { eprintln!("❌ --hash must be a SHA-256 hash (64 hex characters)"); return 1; } };
+            let Some(timelock) = parse_expiry(&expires, chrono::Utc::now().timestamp()) else { eprintln!("❌ Invalid --expires (e.g. 30m, 12h, 2d)"); return 1; };
+            let dec = match asset_decimals(rpc, &asset).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let (Some(amt), Some(fee)) = (parse_units(&amount, dec).filter(|a| *a > 0), parse_rjc(&fee)) else { eprintln!("❌ Invalid amount or fee"); return 1; };
+            let from = public_key_to_address(&kp.public_key);
+            let chain_id = match call(rpc, "getChainInfo", json!({})).await { Ok(v) => v["chainId"].as_str().unwrap_or("").to_string(), Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let nonce = match call(rpc, "getNonce", json!({ "address": address_to_string(&from) })).await {
+                Ok(n) => n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).unwrap_or(0), Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let id = rj_chain::blockchain::transaction::htlc_id(&chain_id, &from, nonce);
+            submit_token(rpc, &kp, to_addr, TxAction::HtlcLock { asset: asset.clone(), amount: amt, hashlock, timelock }, fee).await.map(|v| {
+                println!("🔒 {} {} locked for {} – confirmed in the next block", amount, asset, to);
+                println!("   HTLC id: {}", id.to_hex());
+                println!("   Expires: {} (after that you can take it back with htlc-refund)", chrono::DateTime::from_timestamp(timelock, 0).map(|d| d.to_rfc3339()).unwrap_or_default());
+                println!("   TxHash:  {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
+        Commands::HtlcClaim { .. } | Commands::HtlcRefund { .. } => {
+            let (id, secret, fee) = match &cli.command {
+                Commands::HtlcClaim { id, secret, fee } => (id.clone(), Some(secret.clone()), fee.clone()),
+                Commands::HtlcRefund { id, fee } => (id.clone(), None, fee.clone()),
+                _ => unreachable!(),
+            };
+            let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
+            let Some(hid) = rj_chain::Hash::from_hex(id.trim()) else { eprintln!("❌ Invalid HTLC id"); return 1; };
+            let Some(fee) = parse_rjc(&fee) else { eprintln!("❌ Invalid fee"); return 1; };
+            let h = match call(rpc, "getHtlc", json!({ "id": id.trim() })).await { Ok(h) => h, Err(e) => { eprintln!("❌ {}", e); return 1; } };
+            let who = if secret.is_some() { "recipient" } else { "sender" };
+            let Some(payee) = h[who].as_str().and_then(string_to_address) else { eprintln!("❌ Node returned no {}", who); return 1; };
+            let action = match secret {
+                Some(sec) => match hex::decode(sec.trim().trim_start_matches("0x")) {
+                    Ok(p) if !p.is_empty() => TxAction::HtlcClaim { id: hid, preimage: p },
+                    _ => { eprintln!("❌ Secret must be hex"); return 1; }
+                },
+                None => TxAction::HtlcRefund { id: hid },
+            };
+            let claim = matches!(action, TxAction::HtlcClaim { .. });
+            submit_token(rpc, &kp, payee, action, fee).await.map(|v| {
+                println!("{} – paid to the {} in the next block", if claim { "🔓 Claimed" } else { "↩️  Refund sent" }, who);
+                println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+            })
+        }
+        Commands::Htlc { id, address } => {
+            let list = match (id, address) {
+                (Some(id), _) => call(rpc, "getHtlc", json!({ "id": id.trim() })).await.map(|h| vec![h]),
+                (None, a) => {
+                    let a = match a { Some(a) => a, None => match load_wallet(&cli.wallet) { Some(kp) => address_to_string(&public_key_to_address(&kp.public_key)), None => return 1 } };
+                    call(rpc, "getHtlcs", json!({ "address": a })).await.map(|v| v["htlcs"].as_array().cloned().unwrap_or_default())
+                }
+            };
+            match list {
+                Ok(l) if l.is_empty() => { println!("No HTLCs."); Ok(()) }
+                Ok(l) => {
+                    for h in &l {
+                        let dec = asset_decimals(rpc, h["asset"].as_str().unwrap_or("RJC")).await.unwrap_or(0);
+                        println!("{}", htlc_line(h, dec));
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
         }
         Commands::TokenBurn { symbol, amount, fee } => {
             let Some(kp) = load_wallet(&cli.wallet) else { return 1 };

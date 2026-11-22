@@ -1,6 +1,6 @@
 [package]
 name = "rj-chain"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 description = "RJ Chain – Proof-of-Authority blockchain with post-quantum ML-DSA-44 signatures"
@@ -33,7 +33,7 @@ axum = "0.7"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors"] }
 clap = { version = "4.5", features = ["derive", "env"] }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
 criterion = "0.5"

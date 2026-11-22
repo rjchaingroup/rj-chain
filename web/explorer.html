@@ -238,22 +238,31 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   }
   var TOKDEC = {};   // symbol -> decimals (cache)
   function tokLink(sym) { return '<a href="#/token/' + esc(sym) + '"><b>' + esc(sym) + '</b></a>'; }
-  var ACT = { token_create: 'Token created', token_transfer: 'Token sent', token_mint: 'Minted', token_burn: 'Burned' };
+  var ACT = { token_create: 'Token created', token_transfer: 'Token sent', token_mint: 'Minted', token_burn: 'Burned',
+    htlc_lock: 'HTLC lock', htlc_claim: 'HTLC claimed', htlc_refund: 'HTLC refunded' };
+  function isHtlc(a) { return a && /^htlc_/.test(a.type); }
+  function htlcLink(id) { return '<a class="hash" href="#/htlc/' + esc(id) + '" title="' + esc(id) + '">' + esc(short(id)) + '</a>'; }
+  function assetAmt(asset, amount) { return asset === 'RJC' ? rjv(amount) + ' RJC' : tokv(amount, TOKDEC[asset] || 0) + ' ' + esc(asset); }
   function txAmount(t) {
     var a = t.action;
     if (!a) return rjv(t.amount) + ' RJC';
+    if (a.type === 'htlc_lock') return assetAmt(a.asset, a.amount);
+    if (isHtlc(a)) return '–';
     var d = TOKDEC[a.symbol] != null ? TOKDEC[a.symbol] : (a.decimals != null ? a.decimals : 0);
     var q = a.type === 'token_create' ? a.supply : a.amount;
     return tokv(q, d) + ' ' + esc(a.symbol);
   }
   function cpty(t, out) {
     var a = t.action;
+    if (isHtlc(a)) return '<span class="chip cyan">' + esc(ACT[a.type]) + '</span> → ' + aLink(rjA(t.to));
     if (a && a.type !== 'token_transfer') return '<span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span>' + (a.type === 'token_mint' && t.from !== t.to ? ' → ' + aLink(rjA(t.to)) : '');
     return out ? '<span class="out">↑ to</span> ' + aLink(t.to) : '<span class="in">↓ from</span> ' + aLink(t.from);
   }
   function sgn(t, out) {
     var a = t.action;
     if (a && a.type === 'token_burn') return '−';
+    if (a && a.type === 'htlc_lock') return out ? '−' : '';
+    if (isHtlc(a)) return '';
     if (a && (a.type === 'token_create' || a.type === 'token_mint')) return t.from === t.to || !out ? '+' : '';
     return out ? '−' : '+';
   }
@@ -504,12 +513,37 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   }
   function pretty(s) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch (e) { return s; } }
 
+  // ---------- HTLC ----------
+  function htlc(id) {
+    loadTokDec().then(function () { return rpc('getHtlc', { id: id }); }).then(function (h) {
+      var st = h.state === 'open' ? (h.expired ? '<span class="chip orange">expired – sender can refund</span>' : '<span class="chip cyan">open</span>')
+        : h.state === 'claimed' ? '<span class="chip green">claimed</span>' : '<span class="chip">refunded</span>';
+      view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Hash time lock</h1>' + st + '</div>' +
+        card('Details', '🔒', '<dl class="kv">' +
+        '<dt>Id</dt><dd class="mono">' + esc(h.id) + '</dd>' +
+        '<dt>Amount</dt><dd><b>' + assetAmt(h.asset, h.amount) + '</b></dd>' +
+        '<dt>From</dt><dd><a class="mono" href="#/address/' + esc(h.sender) + '">' + esc(h.sender) + '</a></dd>' +
+        '<dt>To</dt><dd><a class="mono" href="#/address/' + esc(h.recipient) + '">' + esc(h.recipient) + '</a></dd>' +
+        '<dt>Hash (SHA-256)</dt><dd class="mono">' + esc(h.hashlock) + '</dd>' +
+        '<dt>Expires</dt><dd>' + esc(new Date(h.timelock * 1000).toISOString().replace('T', ' ').slice(0, 16)) + ' UTC</dd>' +
+        (h.state === 'claimed' ? '<dt>Secret</dt><dd class="mono">' + esc(h.preimage) + '</dd>' : '') +
+        '<dt>Created</dt><dd>' + blkLink(h.created_height) + '</dd>' +
+        (h.closed_height != null ? '<dt>Closed</dt><dd>' + blkLink(h.closed_height) + '</dd>' : '') +
+        '</dl><p class="muted">The recipient gets the funds by revealing the secret before the lock expires; after that only a refund to the sender is possible. The same SHA-256 lock works on Bitcoin, so this enables atomic swaps without a middleman.</p>');
+    }).catch(function (e) { view.innerHTML = '<a class="back" href="#/">← Explorer</a>' + card('Not found', '🔒', '<p>' + esc(e.message || e) + '</p>'); });
+  }
+
   // ---------- Transaction ----------
   function tx(h) {
     loadTokDec().then(function () { return Promise.all([rpc('getTransaction', { hash: h }), rpc('getChainInfo')]); }).then(function (r) {
       var t = r[0]; finOf(r[1]);
       var a = t.action, extra = '';
-      if (a) {
+      if (isHtlc(a)) {
+        extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type]) + '</span></dd><dt>HTLC</dt><dd>' + htlcLink(t.htlcId) + '</dd>' +
+          (a.type === 'htlc_lock' ? '<dt>Locked</dt><dd><b>' + txAmount(t) + '</b></dd><dt>Hash (SHA-256)</dt><dd class="mono">' + esc(a.hashlock) + '</dd>' +
+            '<dt>Expires</dt><dd>' + esc(new Date(a.timelock * 1000).toISOString().replace('T', ' ').slice(0, 16)) + ' UTC</dd>' : '') +
+          (a.type === 'htlc_claim' ? '<dt>Secret</dt><dd class="mono">' + esc(a.preimage) + '</dd>' : '');
+      } else if (a) {
         extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
           '<dt>' + (a.type === 'token_create' ? 'Initial supply' : 'Amount') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
           (a.type === 'token_create' ? '<dt>Decimals</dt><dd>' + esc(a.decimals) + '</dd><dt>Mintable</dt><dd>' + (a.mintable ? 'yes' : 'no') + '</dd>' : '');
@@ -917,7 +951,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     clearTimeout(timer); timer = null;
     var parts = (location.hash || '#/').slice(2).split('/');
     var p = parts[0], arg = decodeURIComponent(parts.slice(1).join('/'));
-    var navKey = p === '' || p === 'home' || p === 'block' || p === 'tx' || p === 'record' || p === 'address' ? 'home' : p === 'token' ? 'tokens' : p;
+    var navKey = p === '' || p === 'home' || p === 'block' || p === 'tx' || p === 'record' || p === 'address' || p === 'htlc' ? 'home' : p === 'token' ? 'tokens' : p;
     Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.dataset.p === navKey); if (a.dataset.p === navKey) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     if (p === '' || p === 'home') {
       if (view.dataset.p !== 'home' || !$('orb')) loading();
@@ -932,6 +966,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     else if (p === 'wallet') wallet();
     else if (p === 'tokens') tokens();
     else if (p === 'token') token(arg);
+    else if (p === 'htlc') htlc(arg);
     else if (p === 'about') about();
     else { view.dataset.p = 'home'; home(); }
     window.scrollTo(0, 0);

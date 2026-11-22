@@ -43,6 +43,50 @@ pub enum TxAction {
         #[serde(with = "crate::u64str")]
         amount: u64,
     },
+    /// Hash time lock: lock `amount` of `asset` ("RJC" or a token symbol) for `to`. `to` can claim it
+    /// with the secret whose SHA-256 is `hashlock` before `timelock` (unix seconds); after that the
+    /// sender gets it back. SHA-256 + absolute time = the same lock Bitcoin uses → atomic swaps.
+    /// The lock's id is htlc_id(chain_id, from, nonce), so it is known before the tx is included.
+    HtlcLock {
+        asset: String,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+        #[serde(with = "crate::hexbytes")]
+        hashlock: Vec<u8>,
+        timelock: i64,
+    },
+    /// Claim a lock with its secret (anyone may send it; the funds always go to the lock's
+    /// recipient, which must be `to`)
+    HtlcClaim {
+        id: Hash,
+        #[serde(with = "crate::hexbytes")]
+        preimage: Vec<u8>,
+    },
+    /// Return an expired lock to its sender (anyone may send it; `to` must be the lock's sender)
+    HtlcRefund { id: Hash },
+}
+
+pub const HTLC_MIN_SECS: i64 = 60;
+pub const HTLC_MAX_SECS: i64 = 365 * 24 * 3600;
+pub const HTLC_MAX_PREIMAGE: usize = 64;
+
+/// Id of the lock created by (from, nonce) on chain_id
+pub fn htlc_id(chain_id: &str, from: &Address, nonce: u64) -> Hash {
+    hash_sha512(&bincode::serialize(&("RJ-HTLC-ID-v1", chain_id, from, nonce)).unwrap())
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(data).into()
+}
+
+/// Height from which HTLCs are allowed. Networks that existed before HTLCs switch them on only
+/// after all validators run a version that knows them (a coordinated upgrade).
+pub fn htlc_activation(chain_id: &str) -> u64 {
+    match chain_id {
+        "rj-testnet-1" | "rj-testnet-2" => u64::MAX,
+        _ => 0,
+    }
 }
 
 impl TxAction {
@@ -56,6 +100,8 @@ impl TxAction {
             | TxAction::TokenTransfer { symbol, .. }
             | TxAction::TokenMint { symbol, .. }
             | TxAction::TokenBurn { symbol, .. } => Some(symbol),
+            TxAction::HtlcLock { asset, .. } => if asset == "RJC" { None } else { Some(asset) },
+            TxAction::HtlcClaim { .. } | TxAction::HtlcRefund { .. } => None,
         }
     }
     pub fn kind(&self) -> &'static str {
@@ -65,7 +111,13 @@ impl TxAction {
             TxAction::TokenTransfer { .. } => "token_transfer",
             TxAction::TokenMint { .. } => "token_mint",
             TxAction::TokenBurn { .. } => "token_burn",
+            TxAction::HtlcLock { .. } => "htlc_lock",
+            TxAction::HtlcClaim { .. } => "htlc_claim",
+            TxAction::HtlcRefund { .. } => "htlc_refund",
         }
+    }
+    pub fn is_htlc(&self) -> bool {
+        matches!(self, TxAction::HtlcLock { .. } | TxAction::HtlcClaim { .. } | TxAction::HtlcRefund { .. })
     }
 }
 
@@ -138,11 +190,38 @@ impl Transaction {
     pub fn signable_data(&self) -> Vec<u8> {
         // Token-Aktionen: eigener Präfix + alle Felder ausdrücklich in fester Reihenfolge
         // (einfach in anderen Sprachen nachzubauen: Strings = u64-Länge + Bytes, Zahlen little-endian)
+        if self.action.is_htlc() {
+            let none = Hash::zero();
+            let (asset, amount, hashlock, timelock, id, preimage): (&str, u64, &[u8], i64, &Hash, &[u8]) = match &self.action {
+                TxAction::HtlcLock { asset, amount, hashlock, timelock } => (asset, *amount, hashlock, *timelock, &none, &[]),
+                TxAction::HtlcClaim { id, preimage } => ("", 0, &[], 0, id, preimage),
+                TxAction::HtlcRefund { id } => ("", 0, &[], 0, id, &[]),
+                _ => unreachable!(),
+            };
+            return bincode::serialize(&(
+                "RJ-HTLC-v1",
+                &self.chain_id,
+                &self.from,
+                &self.to,
+                self.amount,
+                self.fee,
+                self.nonce,
+                self.timestamp,
+                self.action.kind(),
+                asset,
+                amount,
+                hashlock,
+                timelock,
+                id.as_bytes().as_slice(),
+                preimage,
+            ))
+            .unwrap();
+        }
         if !self.action.is_transfer() {
             let (sym, name, decimals, qty, mintable): (&str, &str, u8, u64, bool) = match &self.action {
                 TxAction::TokenCreate { symbol, name, decimals, supply, mintable } => (symbol, name, *decimals, *supply, *mintable),
                 TxAction::TokenTransfer { symbol, amount } | TxAction::TokenMint { symbol, amount } | TxAction::TokenBurn { symbol, amount } => (symbol, "", 0, *amount, false),
-                TxAction::Transfer => unreachable!(),
+                _ => unreachable!(),
             };
             return bincode::serialize(&(
                 "RJ-TOKEN-v1",
@@ -208,6 +287,9 @@ impl Transaction {
         if self.fee > MAX_AMOUNT {
             return Err(RJError::InvalidTransaction("Fee too large".into()));
         }
+        if self.action.is_htlc() {
+            return self.validate_htlc_action();
+        }
         if !self.action.is_transfer() {
             return self.validate_token_action();
         }
@@ -272,9 +354,49 @@ impl Transaction {
                     return bad("Token burn: 'to' must be the sender");
                 }
             }
-            TxAction::Transfer => {}
+            _ => {}
         }
         Ok(())
+    }
+
+    fn validate_htlc_action(&self) -> Result<()> {
+        let bad = |m: &str| Err(RJError::InvalidTransaction(m.to_string()));
+        if self.amount != 0 {
+            return bad("HTLC transactions carry their amount in the action (amount must be 0)");
+        }
+        match &self.action {
+            TxAction::HtlcLock { asset, amount, hashlock, timelock } => {
+                if asset != "RJC" && !valid_symbol(asset) {
+                    return bad("HTLC asset must be RJC or a token symbol");
+                }
+                if *amount == 0 || *amount > MAX_AMOUNT {
+                    return bad("HTLC amount must be > 0");
+                }
+                if hashlock.len() != 32 {
+                    return bad("HTLC hashlock must be a SHA-256 hash (32 bytes)");
+                }
+                if *timelock <= 0 {
+                    return bad("HTLC timelock must be a unix time");
+                }
+                if self.to == self.from {
+                    return bad("HTLC recipient must be another address");
+                }
+            }
+            TxAction::HtlcClaim { preimage, .. } => {
+                if preimage.is_empty() || preimage.len() > HTLC_MAX_PREIMAGE {
+                    return bad("HTLC secret must be 1-64 bytes");
+                }
+            }
+            TxAction::HtlcRefund { .. } => {}
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// All RJC this tx takes from the sender: amount + fee, plus RJC locked by an HTLC
+    pub fn rjc_spend(&self) -> Result<u64> {
+        let locked = match &self.action { TxAction::HtlcLock { asset, amount, .. } if asset == "RJC" => *amount, _ => 0 };
+        self.total_cost()?.checked_add(locked).ok_or_else(|| RJError::InvalidTransaction("Amount + fee overflow".into()))
     }
 
     /// Betrag + Gebühr ohne Überlauf

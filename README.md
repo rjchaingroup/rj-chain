@@ -8,19 +8,47 @@ RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-q
 - Proof of Authority: validators take turns in fixed slots (5 s on the testnet)
 - ML-DSA-44 signatures for blocks, transactions and wallets
 - Transfers with fees, signed data **records** (timestamped proofs)
+- **Hash time locks (HTLC)**: SHA-256 + time lock, Bitcoin-compatible – the base for atomic swaps (active on new networks; on `rj-testnet-2` after the next coordinated upgrade)
 - **Tokens**: anyone can create a token (symbol, name, decimals, supply, optionally mintable) and send, mint or burn it – fees are paid in RJC
-- Built-in RPC, block explorer and browser wallet (`http://127.0.0.1:8545`)
+- Built-in RPC, block explorer and browser wallet (`http://127.0.0.1:8545`) – public explorer: **https://rjchain.pw**
 - Testnet faucet, append-only storage with crash repair, full chain verification
 
 ## Run a node
 
 Anyone can run an **observer node**: it downloads every block, checks every signature and rule itself, and serves the explorer and RPC. Only the validators listed in the genesis file produce blocks.
 
+### Quick start – one command (Linux, x86_64 or ARM64)
+```bash
+curl -sSfL https://rjchain.pw/install.sh | sh
+```
+This downloads the `rj-chain` and `rj-cli` binaries (static, no dependencies, SHA-256 checked), verifies the
+`rj-testnet-2` genesis hash, and starts an observer node as a background service (systemd user service; as
+root a system service). No root needed. Run the same command again to update; your data is kept.
+
+The node is light on purpose: about 10 MB of RAM and well under 1 % CPU when synced. The service runs at low
+priority with 2 worker threads and is capped at half a CPU core and 300 MB RAM.
+
+| Option | |
+|---|---|
+| `… \| sh -s -- --port 8600` | use another RPC/explorer port (default: first free from 8545) |
+| `… \| sh -s -- --public https://node.example.org` | your node is reachable under this URL (reverse proxy or tunnel to the local port): other nodes find it and fetch blocks from it |
+| `… \| sh -s -- --no-service` | plain background process instead of systemd |
+| `… \| sh -s -- --uninstall` | stop and remove the node (chain data is kept) |
+
+Release files are built with `scripts/make-release.sh` (static musl binaries via `cargo zigbuild`).
+
+### How nodes find each other
+`--peer` URLs are only the first contact (seeds). Every node keeps an address book (`peers.json`) of other
+public nodes, learns new ones from its peers (`getPeers`) and from nodes that announce themselves
+(`--advertise URL`). Each address is checked first: public IP only, reachable, same genesis. Nodes poll a few
+random peers instead of everyone polling the seeds, so the network gets stronger with every public node and
+keeps running when a seed goes down. Peers on another network or sending invalid blocks are banned for a day.
+
 ### Option A – Docker
 ```bash
 docker build -t rj-chain .
 docker run -d --name rj-chain -p 127.0.0.1:8545:8545 -v rj-chain-data:/data \
-  -e RJ_PEERS="https://testnet.rj-group.pw" rj-chain
+  -e RJ_PEERS="https://rjchain.pw" rj-chain
 ```
 Open http://127.0.0.1:8545 for the explorer.
 
@@ -28,7 +56,7 @@ Open http://127.0.0.1:8545 for the explorer.
 Requirements: Rust 1.85 or newer (`https://rustup.rs`).
 ```bash
 git clone <this repo> rj-chain && cd rj-chain
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://testnet.rj-group.pw
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://rjchain.pw
 ```
 Or step by step:
 ```bash
@@ -36,7 +64,7 @@ cargo build --release --locked
 ./target/release/rj-chain --data ./data join \
   --genesis networks/rj-testnet-2/genesis.json \
   --expect-hash "$(cat networks/rj-testnet-2/genesis.hash)"
-./target/release/rj-chain --data ./data run --peer https://testnet.rj-group.pw
+./target/release/rj-chain --data ./data run --peer https://rjchain.pw
 ```
 
 Public seed nodes are listed in [`networks/rj-testnet-2/peers.txt`](networks/rj-testnet-2/peers.txt).
@@ -53,6 +81,7 @@ For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain
 | `rj-cli tokens` · `token-balance` | list tokens · own token balances |
 | `rj-cli token-create USDT "Tether USD" 1000000 --decimals 6 [--mintable]` | create a token (fee: see `tokenCreateFee` in `getChainInfo`) |
 | `rj-cli token-send USDT RJ… 25.5` · `token-mint` · `token-burn` | move, mint (creator only) or burn tokens |
+| `rj-cli htlc-secret` · `htlc-lock RJ… 25 --hash H --expires 24h` · `htlc-claim ID SECRET` · `htlc-refund ID` · `htlc` | hash time locks for atomic swaps |
 
 ### Keep secret
 `node_key.json` (in the data folder) and every `*wallet*.json` file contain private keys. File mode 600, back them up, never share or commit them.
@@ -72,6 +101,9 @@ Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In 
 
 ### Security notes
 - Always check the genesis hash (`--expect-hash`) – a different genesis means a different network.
+
+## Reporting security issues
+See [SECURITY.md](SECURITY.md).
 
 ## License
 [MIT](LICENSE). `web/vendor/pq.min.js` is from noble-post-quantum (MIT, see `web/vendor/LICENSE-noble-post-quantum`).

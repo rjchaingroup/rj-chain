@@ -25,6 +25,16 @@ fn param<'a>(p: &'a Value, name: &str, pos: usize) -> Option<&'a Value> {
     p.get(name).or_else(|| p.get(pos))
 }
 
+/// HTLC for the RPC: RJ addresses, and whether it can still be claimed or already refunded
+fn htlc_json(h: &crate::blockchain::chain::Htlc, now: i64) -> Value {
+    let mut j = serde_json::to_value(h).unwrap_or(Value::Null);
+    j["sender"] = json!(address_to_string(&h.sender));
+    j["recipient"] = json!(address_to_string(&h.recipient));
+    j["amount"] = json!(h.amount.to_string());
+    j["expired"] = json!(now >= h.timelock);
+    j
+}
+
 fn parse_address(v: Option<&Value>) -> Option<crate::Address> {
     let s = v?.as_str()?;
     string_to_address(s).or_else(|| {
@@ -86,6 +96,12 @@ fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
         "blockHeight": b.map(|b| b.height),
         // Token-Aktion (fehlt bei normalen RJC-Überweisungen)
         "action": if t.action.is_transfer() { Value::Null } else { serde_json::to_value(&t.action).unwrap_or(Value::Null) },
+        // the lock this tx created or closed
+        "htlcId": match &t.action {
+            crate::blockchain::TxAction::HtlcLock { .. } => Value::String(crate::blockchain::transaction::htlc_id(&t.chain_id, &t.from, t.nonce).to_hex()),
+            crate::blockchain::TxAction::HtlcClaim { id, .. } | crate::blockchain::TxAction::HtlcRefund { id } => Value::String(id.to_hex()),
+            _ => Value::Null,
+        },
     })
 }
 
@@ -181,6 +197,8 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "nodeAddress": short(n.public_key()),
                 "accounts": c.balances.len(),
                 "tokens": c.tokens.len(),
+                "htlc": c.height() + 1 >= crate::blockchain::transaction::htlc_activation(&c.genesis.chain_id),
+                "htlcs": c.htlcs.len(),
                 "tokenCreateFee": c.genesis.token_create_fee.to_string(),
                 "transactions": c.tx_index.len(),
                 "records": c.record_index.len(),
@@ -363,6 +381,34 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             }).collect();
             RpcResponse::success(id, json!({ "tokens": v }))
         }
+        "getPeers" => RpcResponse::success(id, json!({ "peers": n.peer_share })),
+        "announce" => {
+            // a node tells us its public URL; the network task verifies it before using it
+            match param(p, "url", 0).and_then(|v| v.as_str()).and_then(crate::network::discovery::normalize) {
+                Some(u) => {
+                    if n.announced.len() < 100 && !n.announced.contains(&u) {
+                        n.announced.push(u);
+                    }
+                    RpcResponse::success(id, json!({ "ok": true }))
+                }
+                None => RpcResponse::error(id, INVALID_PARAMS, "url must be http(s)://host[:port]"),
+            }
+        }
+        "getHtlc" => {
+            let hid = param(p, "id", 0).and_then(|v| v.as_str()).and_then(crate::Hash::from_hex);
+            match hid.and_then(|h| n.chain.htlcs.get(&h)) {
+                Some(h) => RpcResponse::success(id, htlc_json(h, chrono::Utc::now().timestamp())),
+                None => RpcResponse::error(id, NOT_FOUND, "HTLC not found"),
+            }
+        }
+        "getHtlcs" => match parse_address(param(p, "address", 0)) {
+            Some(a) => {
+                let now = chrono::Utc::now().timestamp();
+                let list: Vec<Value> = n.chain.htlcs_of(&a).into_iter().take(100).map(|h| htlc_json(h, now)).collect();
+                RpcResponse::success(id, json!({ "htlcs": list }))
+            }
+            None => RpcResponse::error(id, INVALID_PARAMS, "address missing or invalid"),
+        },
         "getToken" => {
             let sym = param(p, "symbol", 0).and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
             let c = &n.chain;

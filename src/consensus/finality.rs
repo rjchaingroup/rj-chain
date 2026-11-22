@@ -260,6 +260,33 @@ impl Finality {
         Ok(true)
     }
 
+    /// A finality certificate (quorum of votes for one link S → S+1) proves S final regardless of its
+    /// age. Old single votes are dropped by the window above (memory bound); certificates are bounded
+    /// by the validator count, so a node that joins long after the last block can still verify
+    /// finality. Returns true if the certificate was new and valid.
+    pub fn add_certificate(&mut self, votes: &[Vote], g: &GenesisConfig, now_ms: i64) -> bool {
+        let Some(first) = votes.first() else { return false };
+        let (s, t) = first.link();
+        if t.epoch != s.epoch + 1 || s.epoch <= self.finalized.epoch || t.epoch > epoch_at(g, now_ms) + 1
+            || self.final_links.contains_key(&s) || votes.len() > g.authorities.len() {
+            return false;
+        }
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for v in votes {
+            if v.link() != (s, t) || seen.contains(&v.validator.as_slice()) || v.verify(&self.genesis_hash, g).is_err() {
+                return false;
+            }
+            seen.push(v.validator.as_slice());
+        }
+        if seen.len() < self.quorum {
+            return false;
+        }
+        self.justified_set.insert(s);
+        self.justified_set.insert(t);
+        self.final_links.insert(s, votes.to_vec());
+        true
+    }
+
     /// Justification from the vote pool (independent of any particular chain)
     fn recompute(&mut self) {
         let mut links: HashMap<(Checkpoint, Checkpoint), Vec<&Vote>> = HashMap::new();
@@ -501,6 +528,36 @@ mod tests {
         f.make_vote(&t.chain, &t.keys[0], ms(&g, 1)).unwrap().expect("vote");
         f.refresh(&t.chain);
         assert!(f.score(&t.chain).unwrap() > f.score(&longer).unwrap());
+    }
+
+    #[test]
+    fn late_joiner_verifies_old_certificate() {
+        // a node that joins long after the last final block (old votes are outside the window)
+        let mut t = net(3, 2);
+        let g = t.chain.genesis.clone();
+        block_at(&mut t.chain, &t.keys, 1001);
+        let mut f: Vec<Finality> = (0..3).map(|_| Finality::load(&t.chain, None).unwrap()).collect();
+        for e in 1..=2 {
+            let votes: Vec<Vote> = (0..2).map(|i| f[i].make_vote(&t.chain, &t.keys[i], ms(&g, e)).unwrap().expect("vote")).collect();
+            for v in &votes { for x in f.iter_mut() { x.add_vote(v.clone(), &g, ms(&g, e)).unwrap(); } }
+        }
+        f[0].refresh(&t.chain);
+        assert_eq!(f[0].finalized.height, 1);
+        let cert = f[0].certificate.clone();
+        assert_eq!(cert.len(), 2);
+
+        let late = ms(&g, 10_000);                                  // far outside VOTE_WINDOW_EPOCHS
+        let mut joiner = Finality::load(&t.chain, None).unwrap();
+        for v in &cert { assert!(!joiner.add_vote(v.clone(), &g, late).unwrap(), "single old votes are ignored"); }
+        assert!(!joiner.add_certificate(&cert[..1], &g, late), "one signature is not a quorum");
+        let mut dup = cert.clone(); dup[1] = dup[0].clone();
+        assert!(!joiner.add_certificate(&dup, &g, late), "same validator twice is not a quorum");
+        let mut forged = cert.clone(); forged[1].signature[0] ^= 1;
+        assert!(!joiner.add_certificate(&forged, &g, late), "bad signature");
+        assert!(joiner.add_certificate(&cert, &g, late));
+        assert!(!joiner.add_certificate(&cert, &g, late), "already known");
+        joiner.refresh(&t.chain);
+        assert_eq!(joiner.finalized, f[0].finalized);
     }
 
     #[test]

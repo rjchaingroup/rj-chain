@@ -131,6 +131,8 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/", get(explorer).post(rpc_handler))
         .route("/rpc", axum::routing::post(rpc_handler))
         .route("/pq.js", get(pq_js))
+        .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
+        .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
         .with_state(AppState { node, limiter: limiter.clone() });
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -165,6 +167,42 @@ async fn explorer(headers: HeaderMap) -> Response {
         Html(EXPLORER_HTML),
     )
         .into_response()
+}
+
+/// Release files (installer, binaries, genesis) from the folder in RJ_DOWNLOADS, so a public node
+/// can serve its own one-line install: GET /install.sh and GET /dl/<file> or /dl/<network>/<file>.
+/// Only plain names (A-Z a-z 0-9 . _ -, no leading dot), at most one sub-folder, regular files only.
+pub fn download_path(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let mut p = root.to_path_buf();
+    for seg in parts {
+        if seg.is_empty() || seg.len() > 100 || seg.starts_with('.') || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+            return None;
+        }
+        p.push(seg);
+    }
+    let meta = std::fs::symlink_metadata(&p).ok()?;
+    meta.file_type().is_file().then_some(p)
+}
+
+async fn download(headers: HeaderMap, rel: String) -> Response {
+    if !host_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    let Some(root) = std::env::var_os("RJ_DOWNLOADS") else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let Some(path) = download_path(std::path::Path::new(&root), &rel) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let Ok(data) = tokio::fs::read(&path).await else { return (StatusCode::NOT_FOUND, "not found").into_response() };
+    let ct = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "sh" | "txt" | "hash" => "text/plain; charset=utf-8",
+        "json" => "application/json",
+        "gz" => "application/gzip",
+        _ => "application/octet-stream",
+    };
+    let name = if rel.ends_with("SHA256SUMS") { "text/plain; charset=utf-8" } else { ct };
+    ([(header::CONTENT_TYPE, name), (header::CACHE_CONTROL, "public, max-age=300"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], data).into_response()
 }
 
 async fn pq_js(headers: HeaderMap) -> Response {
@@ -242,4 +280,20 @@ mod tests {
         assert_eq!(l.faucet_wait(ip, 1060), Some(3540));
         assert_eq!(l.faucet_wait(ip, 4600), None);
     }
+
+    #[test]
+    fn download_paths_stay_inside_the_folder() {
+        let d = std::env::temp_dir().join(format!("rj-dl-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("rj-testnet-2")).unwrap();
+        std::fs::write(d.join("install.sh"), "x").unwrap();
+        std::fs::write(d.join("rj-testnet-2/genesis.json"), "{}").unwrap();
+        std::fs::write(d.join(".secret"), "no").unwrap();
+        assert!(download_path(&d, "install.sh").is_some());
+        assert!(download_path(&d, "rj-testnet-2/genesis.json").is_some());
+        for bad in ["../install.sh", "rj-testnet-2/../install.sh", ".secret", "rj-testnet-2", "", "a/b/c", "x%2F..", "rj-testnet-2/", "/etc/passwd"] {
+            assert!(download_path(&d, bad).is_none(), "{}", bad);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
 }

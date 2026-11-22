@@ -73,6 +73,10 @@ enum Cmd {
         /// RPC + explorer (by default only reachable locally)
         #[arg(long, default_value = "127.0.0.1:8545", env = "RJ_CHAIN_RPC")]
         rpc: String,
+        /// This node's public URL, e.g. --advertise https://node.example.org – other nodes learn it
+        /// and fetch blocks from it (only for nodes reachable from the internet)
+        #[arg(long, env = "RJ_ADVERTISE")]
+        advertise: Option<String>,
         /// Other nodes, e.g. --peer http://127.0.0.1:8546 (repeatable)
         #[arg(long)]
         peer: Vec<String>,
@@ -117,7 +121,7 @@ fn main() {
         Cmd::Init { g } => init(&Store::open(&cli.data), g),
         Cmd::Testnet { nodes, out, g } => testnet(nodes, out, g),
         Cmd::Join { genesis, expect_hash } => join(&Store::open(&cli.data), genesis, expect_hash),
-        Cmd::Run { rpc, peer, faucet_wallet, faucet_amount } => run(Store::open(&cli.data), rpc, peer, faucet_wallet, faucet_amount),
+        Cmd::Run { rpc, peer, advertise, faucet_wallet, faucet_amount } => run(Store::open(&cli.data), rpc, peer, advertise, faucet_wallet, faucet_amount),
         Cmd::Verify => verify(Store::open(&cli.data)),
         Cmd::Info => info(&Store::open(&cli.data)),
     };
@@ -294,7 +298,24 @@ fn info(store: &Store) -> i32 {
     }
 }
 
-fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathBuf>, faucet_amount: String) -> i32 {
+fn run(store: Store, rpc: String, peer: Vec<String>, advertise: Option<String>, faucet_wallet: Option<PathBuf>, faucet_amount: String) -> i32 {
+    let data_dir = store.dir().to_path_buf();
+    let own = match advertise.as_deref().map(|a| (a, rj_chain::network::discovery::normalize(a))) {
+        None => None,
+        Some((_, Some(u))) => {
+            // our own public host name must pass the DNS-rebinding check
+            if let Some((h, _)) = rj_chain::network::discovery::host_port(&u) {
+                let hosts = std::env::var("RJ_CHAIN_HOSTS").unwrap_or_default();
+                std::env::set_var("RJ_CHAIN_HOSTS", if hosts.is_empty() { h } else { format!("{},{}", hosts, h) });
+            }
+            println!("📣 Public URL: {}", u);
+            Some(u)
+        }
+        Some((a, None)) => {
+            eprintln!("❌ --advertise must be http(s)://host[:port], got {}", a);
+            return 2;
+        }
+    };
     let Some(mut node) = load(store) else { return 1 };
     if let Some(fw) = faucet_wallet {
         let Some(amount) = parse_rjc(&faucet_amount).filter(|a| *a > 0) else {
@@ -314,7 +335,10 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
             }
         }
     }
-    let peers: Vec<String> = peer.into_iter().map(|p| p.trim_end_matches('/').to_string()).filter(|p| p.starts_with("http://") || p.starts_with("https://")).collect();
+    let peers: Vec<String> = peer.iter().filter_map(|p| rj_chain::network::discovery::normalize(p)).collect();
+    if peers.len() < peer.len() {
+        eprintln!("⚠️  Ignored invalid --peer value(s) (expected http(s)://host[:port])");
+    }
     node.peers = peers.clone();
     let g = &node.chain.genesis;
     let me = node.public_key().to_vec();
@@ -330,7 +354,7 @@ fn run(store: Store, rpc: String, peer: Vec<String>, faucet_wallet: Option<PathB
     let rt = tokio::runtime::Runtime::new().expect("tokio");
     rt.block_on(async move {
         let producer = node.clone();
-        let peers = Arc::new(Peers::new(peers));
+        let peers = Arc::new(Peers::with_discovery(peers, own, Some(data_dir.join("peers.json"))));
         let peers_p = peers.clone();
         tokio::spawn(async move {
             // check 4× per second whether it is our slot and something is waiting (with 1-s slots a
