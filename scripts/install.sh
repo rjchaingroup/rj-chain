@@ -1,5 +1,5 @@
 #!/bin/sh
-# RJ Chain – one-line install of an observer node for rj-testnet-2.
+# RJ Chain – one-line install of an observer node for rj-testnet-2 (Linux and macOS).
 #
 #   curl -sSfL @BASE@/install.sh | sh
 #
@@ -19,6 +19,8 @@ NETWORK="rj-testnet-2"
 GENESIS_HASH="@GENESIS_HASH@"
 SHA_X86_64="@SHA_X86_64@"
 SHA_AARCH64="@SHA_AARCH64@"
+SHA_X86_64_MACOS="@SHA_X86_64_MACOS@"
+SHA_AARCH64_MACOS="@SHA_AARCH64_MACOS@"
 BASE="${RJ_BASE:-@BASE@}"
 
 PORT=""; SERVICE=1; UNINSTALL=0; PUBLIC=""
@@ -47,11 +49,15 @@ else
 fi
 UNIT=rj-chain-node.service
 PIDFILE="$DATA/node.pid"
-use_systemd() { [ "$SERVICE" = 1 ] && have systemctl && $SCTL show-environment >/dev/null 2>&1; }
+OS=$(uname -s)
+PLIST="$HOME/Library/LaunchAgents/pw.rjchain.node.plist"
+use_systemd() { [ "$SERVICE" = 1 ] && [ "$OS" = Linux ] && have systemctl && $SCTL show-environment >/dev/null 2>&1; }
+use_launchd() { [ "$SERVICE" = 1 ] && [ "$OS" = Darwin ] && have launchctl; }
 
 # ── uninstall ──
 if [ "$UNINSTALL" = 1 ]; then
   if have systemctl && [ -f "$UNIT_DIR/$UNIT" ]; then $SCTL disable --now "$UNIT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT"; $SCTL daemon-reload || true; fi
+  if [ -f "$PLIST" ]; then launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true; rm -f "$PLIST"; fi
   [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null || true
   rm -f "$BIN_DIR/rj-chain" "$BIN_DIR/rj-cli"
   ok "RJ Chain node removed. The chain data is kept in $DATA (delete it yourself if you want)."
@@ -59,12 +65,21 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # ── platform ──
-[ "$(uname -s)" = Linux ] || die "Only Linux is supported by this installer. On macOS/Windows use Docker – see the README."
+case "$OS" in
+  Linux) PLAT=linux ;;
+  Darwin) PLAT=macos; [ "$(id -u)" = 0 ] && die "On macOS run the installer as your normal user (not with sudo)." ;;
+  *) die "This installer supports Linux and macOS. On Windows use:  irm $BASE/install.ps1 | iex" ;;
+esac
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=x86_64; SHA="$SHA_X86_64" ;;
-  aarch64|arm64) ARCH=aarch64; SHA="$SHA_AARCH64" ;;
+  x86_64|amd64) ARCH=x86_64 ;;
+  aarch64|arm64) ARCH=aarch64 ;;
   *) die "Unsupported CPU $(uname -m) (supported: x86_64, aarch64)." ;;
 esac
+case "$PLAT-$ARCH" in
+  linux-x86_64) SHA="$SHA_X86_64" ;; linux-aarch64) SHA="$SHA_AARCH64" ;;
+  macos-x86_64) SHA="$SHA_X86_64_MACOS" ;; macos-aarch64) SHA="$SHA_AARCH64_MACOS" ;;
+esac
+case "$SHA" in ""|@*) die "No $PLAT build for $ARCH in this release yet – please try again later." ;; esac
 if have curl; then fetch() { curl -sSfL --retry 3 -o "$2" "$1"; }
 elif have wget; then fetch() { wget -q -O "$2" "$1"; }
 else die "Need curl or wget."; fi
@@ -75,7 +90,7 @@ else die "Need sha256sum or shasum."; fi
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # ── binaries ──
-PKG="rj-chain-$VERSION-$ARCH-linux.tar.gz"
+PKG="rj-chain-$VERSION-$ARCH-$PLAT.tar.gz"
 say "Downloading RJ Chain $VERSION for $ARCH …"
 fetch "$BASE/$PKG" "$TMP/$PKG" || die "Download failed: $BASE/$PKG"
 [ "$(sha "$TMP/$PKG")" = "$SHA" ] || die "Checksum mismatch for $PKG – not installing."
@@ -83,6 +98,7 @@ tar -xzf "$TMP/$PKG" -C "$TMP"
 mkdir -p "$BIN_DIR"
 WAS_RUNNING=0
 if use_systemd && $SCTL is-active --quiet "$UNIT" 2>/dev/null; then WAS_RUNNING=1; $SCTL stop "$UNIT"; fi
+if use_launchd && [ -f "$PLIST" ]; then launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true; fi
 install -m 755 "$TMP/rj-chain" "$BIN_DIR/rj-chain.new" && mv -f "$BIN_DIR/rj-chain.new" "$BIN_DIR/rj-chain"
 install -m 755 "$TMP/rj-cli" "$BIN_DIR/rj-cli.new" && mv -f "$BIN_DIR/rj-cli.new" "$BIN_DIR/rj-cli"
 ok "Installed rj-chain and rj-cli to $BIN_DIR (checksum verified)"
@@ -107,6 +123,7 @@ fi
 # ── RPC port: given, kept from the last install, or the first free one from 8545 ──
 port_busy() {
   if have ss; then ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$" && return 0; fi
+  if [ "$OS" = Darwin ] && have lsof; then lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 && return 0; fi
   curl -s -m 1 -o /dev/null "http://127.0.0.1:$1/" 2>/dev/null && return 0
   return 1
 }
@@ -170,6 +187,25 @@ EOF
   if [ -n "$RUN_USER" ]; then LOGS="journalctl -u $UNIT -f"; else LOGS="journalctl --user-unit $UNIT -f"; fi
   [ -z "$RUN_USER" ] && have loginctl && [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != yes ] && \
     NOTE="Tip: to keep the node running after you log out (servers):  sudo loginctl enable-linger $(id -un)"
+elif use_launchd; then
+  mkdir -p "$(dirname "$PLIST")"
+  xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+  {
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    echo '<plist version="1.0"><dict>'
+    echo '<key>Label</key><string>pw.rjchain.node</string>'
+    echo '<key>ProgramArguments</key><array>'
+    for a in $CMD; do echo "<string>$(xml "$a")</string>"; done
+    echo '</array>'
+    echo '<key>EnvironmentVariables</key><dict><key>TOKIO_WORKER_THREADS</key><string>2</string><key>RAYON_NUM_THREADS</key><string>1</string><key>RUST_LOG</key><string>warn</string></dict>'
+    echo '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>'
+    echo '<key>ProcessType</key><string>Background</string><key>Nice</key><integer>10</integer><key>LowPriorityIO</key><true/>'
+    echo "<key>StandardOutPath</key><string>$(xml "$DATA/node.log")</string><key>StandardErrorPath</key><string>$(xml "$DATA/node.log")</string>"
+    echo '</dict></plist>'
+  } > "$PLIST"
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || launchctl load -w "$PLIST"
+  STOP="launchctl bootout gui/$(id -u) $PLIST"; START="launchctl bootstrap gui/$(id -u) $PLIST"; LOGS="tail -f $DATA/node.log"
 else
   [ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null && sleep 1 || true
   # shellcheck disable=SC2086

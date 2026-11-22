@@ -17,10 +17,18 @@ RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-q
 
 Anyone can run an **observer node**: it downloads every block, checks every signature and rule itself, and serves the explorer and RPC. Only the validators listed in the genesis file produce blocks.
 
-### Quick start – one command (Linux, x86_64 or ARM64)
+### Quick start – one command
+**Linux / macOS** (x86_64 or ARM64, also Apple M-chips):
 ```bash
 curl -sSfL https://rjchain.pw/install.sh | sh
 ```
+**Windows** (PowerShell, no admin rights needed):
+```powershell
+irm https://rjchain.pw/install.ps1 | iex
+```
+On Windows the node starts hidden after every sign-in (scheduled task) at below-normal priority; on macOS it
+runs as a background launchd agent; on Linux as a systemd service. Laptops are fine: after sleep the node
+simply catches up.
 This downloads the `rj-chain` and `rj-cli` binaries (static, no dependencies, SHA-256 checked), verifies the
 `rj-testnet-2` genesis hash, and starts an observer node as a background service (systemd user service; as
 root a system service). No root needed. Run the same command again to update; your data is kept.

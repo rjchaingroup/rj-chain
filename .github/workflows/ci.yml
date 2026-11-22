@@ -1,10 +1,147 @@
 name: CI
-on: [push, pull_request]
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NET: rj-testnet-2
+
 jobs:
+  # unit tests on every OS
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --locked
+
+  # the real thing: join the public testnet from a fresh machine and reach the final block
+  sync:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --bin rj-chain
+      - name: join rj-testnet-2 and sync from rjchain.pw
+        run: |
+          B=./target/release/rj-chain
+          $B --data node join --genesis networks/$NET/genesis.json --expect-hash "$(cat networks/$NET/genesis.hash)"
+          $B --data node run --rpc 127.0.0.1:8545 --peer https://rjchain.pw > node.log 2>&1 &
+          for i in $(seq 1 60); do
+            R=$(curl -s -m 3 -X POST http://127.0.0.1:8545 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getChainInfo","params":{}}' || true)
+            H=$(echo "$R" | sed -n 's/.*"height":\([0-9]*\).*/\1/p'); F=$(echo "$R" | sed -n 's/.*"finalizedHeight":\([0-9]*\).*/\1/p')
+            echo "height=${H:-?} final=${F:-?}"
+            if [ -n "$H" ] && [ "$H" -gt 0 ] && [ "${F:-0}" -gt 0 ]; then cat node.log; exit 0; fi
+            sleep 2
+          done
+          cat node.log; exit 1
+
+  # macOS binaries (cannot be cross-built from Linux: Apple SDK needed)
+  macos-build:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: build
+        run: |
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p out
+          for A in x86_64 aarch64; do
+            T=$A-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked --target $T --bin rj-chain --bin rj-cli
+            strip target/$T/release/rj-chain target/$T/release/rj-cli
+            tar -czf out/rj-chain-$VER-$A-macos.tar.gz -C target/$T/release rj-chain rj-cli
+          done
+          (cd out && shasum -a 256 *.tar.gz)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-binaries
+          path: out/*.tar.gz
+
+  # full installer run on a fresh Mac: install → node runs (launchd) → uninstall
+  macos-installer:
+    needs: macos-build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-binaries
+          path: site
+      - name: install, check, uninstall
+        run: |
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p site/$NET && cp networks/$NET/genesis.json networks/$NET/peers.txt site/$NET/
+          sx=$(shasum -a 256 site/rj-chain-$VER-x86_64-macos.tar.gz | cut -d' ' -f1)
+          sa=$(shasum -a 256 site/rj-chain-$VER-aarch64-macos.tar.gz | cut -d' ' -f1)
+          sed -e "s|@BASE@|http://127.0.0.1:8799|g" -e "s/@GENESIS_HASH@/$(cat networks/$NET/genesis.hash)/" \
+              -e "s/@SHA_X86_64_MACOS@/$sx/" -e "s/@SHA_AARCH64_MACOS@/$sa/" -e "s/^VERSION=\".*\"/VERSION=\"$VER\"/" \
+              scripts/install.sh > site/install.sh
+          (cd site && python3 -m http.server 8799 --bind 127.0.0.1 >/dev/null 2>&1 &)
+          sleep 2
+          curl -sSfL http://127.0.0.1:8799/install.sh | sh
+          sleep 5
+          launchctl list | grep pw.rjchain.node
+          ps -o pid,nice,rss,command -ax | grep '[r]j-chain --data'
+          curl -sSfL http://127.0.0.1:8799/install.sh | sh -s -- --uninstall
+          ! launchctl list | grep -q pw.rjchain.node
+
+  # full installer run on a fresh Windows: install → node runs (scheduled task) → uninstall
+  windows-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --bin rj-chain --bin rj-cli
+      - name: prepare local release site
+        shell: bash
+        run: |
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p site/$NET && cp networks/$NET/genesis.json networks/$NET/peers.txt site/$NET/
+          powershell -NoProfile -Command "Compress-Archive -Force -Path target/release/rj-chain.exe,target/release/rj-cli.exe -DestinationPath site/rj-chain-$VER-x86_64-windows.zip"
+          sw=$(sha256sum site/rj-chain-$VER-x86_64-windows.zip | cut -d' ' -f1)
+          sed -e "s|@BASE@|http://127.0.0.1:8799|g" -e "s/@GENESIS_HASH@/$(cat networks/$NET/genesis.hash)/" \
+              -e "s/@SHA_WIN64@/$sw/" -e "s/^\$Version     = \".*\"/\$Version     = \"$VER\"/" \
+              scripts/install.ps1 > site/install.ps1
+          grep -n '^\$Version\|^\$ShaWin64' site/install.ps1
+      - name: install, check, uninstall
+        shell: powershell
+        run: |
+          $srv = Start-Process python -ArgumentList '-m','http.server','8799','--bind','127.0.0.1' -WorkingDirectory site -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          irm http://127.0.0.1:8799/install.ps1 | iex
+          Start-Sleep 5
+          Get-ScheduledTask -TaskName "RJ Chain Node" | Format-List TaskName,State
+          $p = Get-Process rj-chain
+          $p | Format-Table Id,PriorityClass,WorkingSet64
+          if ($p.PriorityClass -ne 'BelowNormal') { throw "node not at below-normal priority" }
+          $env:RJ_UNINSTALL = "1"; irm http://127.0.0.1:8799/install.ps1 | iex; $env:RJ_UNINSTALL = $null
+          Start-Sleep 3
+          if (Get-Process rj-chain -ErrorAction SilentlyContinue) { throw "node still running after uninstall" }
+          if (Get-ScheduledTask -TaskName "RJ Chain Node" -ErrorAction SilentlyContinue) { throw "task still registered" }
+          Stop-Process -Id $srv.Id -Force

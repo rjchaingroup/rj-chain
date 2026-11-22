@@ -132,6 +132,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/rpc", axum::routing::post(rpc_handler))
         .route("/pq.js", get(pq_js))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
+        .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
         .with_state(AppState { node, limiter: limiter.clone() });
@@ -196,7 +197,8 @@ async fn download(headers: HeaderMap, rel: String) -> Response {
     let Some(path) = download_path(std::path::Path::new(&root), &rel) else { return (StatusCode::NOT_FOUND, "not found").into_response() };
     let Ok(data) = tokio::fs::read(&path).await else { return (StatusCode::NOT_FOUND, "not found").into_response() };
     let ct = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "sh" | "txt" | "hash" => "text/plain; charset=utf-8",
+        "sh" | "ps1" | "txt" | "hash" => "text/plain; charset=utf-8",
+        "zip" => "application/zip",
         "json" => "application/json",
         "gz" => "application/gzip",
         _ => "application/octet-stream",

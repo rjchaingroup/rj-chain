@@ -8,3 +8,4 @@ node_key.json
 *.pem
 .env
 /dist/
+/release-extra/
