@@ -1,0 +1,30 @@
+# Coverage-guided fuzzing (needs nightly + cargo-fuzz):
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run decode_blocks -- -max_total_time=600
+[package]
+name = "rj-chain-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+rj-chain = { path = ".." }
+
+[[bin]]
+name = "decode_blocks"
+path = "fuzz_targets/decode_blocks.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tx_json"
+path = "fuzz_targets/tx_json.rs"
+test = false
+doc = false
+
+[workspace]

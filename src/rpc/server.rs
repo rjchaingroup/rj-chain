@@ -131,6 +131,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/", get(explorer).post(rpc_handler))
         .route("/rpc", axum::routing::post(rpc_handler))
         .route("/pq.js", get(pq_js))
+        .route("/bin/blocks", get(bin_get_blocks).post(bin_submit_blocks))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
@@ -235,6 +236,64 @@ async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<
         st.limiter.faucet_used(ip, now);
     }
     Json(resp).into_response()
+}
+
+/// Binary block sync (speed step 2): same framing as blocks.bin, about half the size of JSON and
+/// much faster to parse. GET /bin/blocks?from=N&limit=M, POST /bin/blocks (body = frames).
+/// Old nodes answer 404 – callers then fall back to getBlocksFull / submitBlocks (JSON).
+#[derive(serde::Deserialize)]
+struct BinQuery {
+    from: Option<u64>,
+    limit: Option<u64>,
+}
+
+async fn bin_get_blocks(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, axum::extract::Query(q): axum::extract::Query<BinQuery>) -> Response {
+    if !host_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    if !st.limiter.allow(st.limiter.client_ip(peer.ip(), &headers)) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+    }
+    let from = q.from.unwrap_or(1).max(1) as usize;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200) as usize;
+    let body = {
+        let n = st.node.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        for b in n.chain.blocks.iter().skip(from).take(limit) {
+            match crate::storage::encode_blocks(std::slice::from_ref(b)) {
+                Ok(f) => {
+                    if !out.is_empty() && out.len() + f.len() > 24 * 1024 * 1024 {
+                        break;
+                    }
+                    out.extend(f);
+                }
+                Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            }
+        }
+        out
+    };
+    ([(header::CONTENT_TYPE, "application/octet-stream")], body).into_response()
+}
+
+async fn bin_submit_blocks(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !host_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    if !st.limiter.allow(st.limiter.client_ip(peer.ip(), &headers)) {
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+    }
+    let blocks = match crate::storage::decode_blocks(&body, crate::network::PUSH_MAX_BLOCKS) {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+    };
+    let node = st.node.clone();
+    // full block checks are CPU work – keep them off the async worker threads
+    let r = tokio::task::spawn_blocking(move || crate::network::receive_blocks(&node, blocks)).await;
+    match r {
+        Ok(Ok(v)) => Json(serde_json::json!({ "result": v })).into_response(),
+        Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "task failed").into_response(),
+    }
 }
 
 #[cfg(test)]

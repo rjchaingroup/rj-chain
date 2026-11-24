@@ -137,6 +137,316 @@ enum Commands {
         #[arg(long, default_value = "0.0001")]
         fee: String,
     },
+    /// Hand a token you own (mint right) to another address, e.g. a multisig wallet
+    TokenSetOwner {
+        symbol: String,
+        to: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// New multisig wallet: multisig-create RJa…,RJb…,RJc… 2
+    MultisigCreate {
+        /// owner addresses, comma separated (include your own if you want to be an owner)
+        owners: String,
+        threshold: u8,
+        /// Fee in RJC (default = the chain's creation fee)
+        #[arg(long)]
+        fee: Option<String>,
+    },
+    /// Show a multisig wallet and its proposals
+    Multisig { address: String },
+    /// Propose a payment from a multisig wallet (counts as your approval)
+    MultisigPay {
+        /// the multisig wallet address
+        multisig: String,
+        to: String,
+        amount: String,
+        #[arg(long, default_value = "RJC")]
+        asset: String,
+        /// how long the other owners have to approve: e.g. 12h, 7d
+        #[arg(long, default_value = "7d")]
+        expires: String,
+        /// unique reference (e.g. the bridge burn it pays out) – refused if already used
+        #[arg(long, default_value = "")]
+        reference: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Propose minting a token the wallet owns
+    MultisigMint {
+        /// the multisig wallet address
+        multisig: String,
+        symbol: String,
+        to: String,
+        amount: String,
+        #[arg(long, default_value = "7d")]
+        expires: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Propose new owners/threshold: multisig-owners <wallet> RJa…,RJb… 2
+    MultisigOwners {
+        /// the multisig wallet address
+        multisig: String,
+        owners: String,
+        threshold: u8,
+        #[arg(long, default_value = "7d")]
+        expires: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Approve a proposal (runs it once enough owners approved)
+    MultisigApprove {
+        proposal: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Withdraw your own proposal (or any expired one)
+    MultisigCancel {
+        proposal: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// All DEX pools
+    Pools,
+    /// Add liquidity: pool-add USDT 1000 --tokens 2000 (creates the pool if missing)
+    PoolAdd {
+        symbol: String,
+        /// RJC to deposit
+        rjc: String,
+        /// most tokens to deposit (first deposit: exactly this, sets the price)
+        #[arg(long)]
+        tokens: String,
+        /// accepted price move in percent
+        #[arg(long, default_value = "1")]
+        slippage: String,
+        /// Fee in RJC (default: creation fee for a new pool, else 0.0001)
+        #[arg(long)]
+        fee: Option<String>,
+    },
+    /// Remove liquidity: pool-remove USDT <shares|all>
+    PoolRemove {
+        symbol: String,
+        shares: String,
+        #[arg(long, default_value = "1")]
+        slippage: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Swap: swap USDT 10 (pay 10 RJC for USDT) or swap USDT 25 --sell-token (pay 25 USDT for RJC)
+    Swap {
+        symbol: String,
+        amount: String,
+        #[arg(long)]
+        sell_token: bool,
+        /// accepted price move in percent
+        #[arg(long, default_value = "1")]
+        slippage: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Validators, weights and stakes
+    Validators,
+    /// Bond RJC (proof of stake) – your key becomes a validator candidate
+    Stake {
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Start unbonding RJC (can be withdrawn after the unbonding period)
+    Unstake {
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Pay out unbonded RJC whose period is over
+    Withdraw {
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+}
+
+fn parse_addrs(s: &str) -> Result<Vec<[u8; 32]>, String> {
+    s.split(',').map(|a| string_to_address(a.trim()).ok_or_else(|| format!("invalid address {}", a))).collect()
+}
+
+/// amount × (100 − pct) / 100, rounded down
+fn minus_pct(v: u64, pct: &str) -> Result<u64, String> {
+    let p = parse_units(pct, 2).filter(|p| *p <= 10_000).ok_or("invalid --slippage (0-100)")?;
+    Ok((v as u128 * (10_000 - p as u128) / 10_000) as u64)
+}
+
+async fn creation_fee(rpc: &str, fee: &Option<String>) -> Result<u64, String> {
+    match fee {
+        Some(f) => parse_rjc(f).ok_or_else(|| "invalid fee".to_string()),
+        None => {
+            let info = call(rpc, "getChainInfo", json!({})).await?;
+            info["tokenCreateFee"].as_str().and_then(|v| v.parse().ok()).ok_or_else(|| "node did not report tokenCreateFee".to_string())
+        }
+    }
+}
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// the ext commands (testnet-3); None = not one of them
+async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
+    use rj_chain::blockchain::transaction::{msig_address, MsigOp};
+    let rpc = cli.rpc.as_str();
+    let fee_of = |f: &str| parse_rjc(f).ok_or_else(|| "invalid fee".to_string());
+    let tx_line = |v: &Value| println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
+    let is_ext = matches!(cli.command, Commands::TokenSetOwner { .. } | Commands::MultisigCreate { .. } | Commands::Multisig { .. }
+        | Commands::MultisigPay { .. } | Commands::MultisigMint { .. } | Commands::MultisigOwners { .. } | Commands::MultisigApprove { .. }
+        | Commands::MultisigCancel { .. } | Commands::Pools | Commands::PoolAdd { .. } | Commands::PoolRemove { .. } | Commands::Swap { .. }
+        | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. });
+    if !is_ext {
+        return None;
+    }
+    let needs_wallet = !matches!(cli.command, Commands::Multisig { .. } | Commands::Pools | Commands::Validators);
+    let kp = if needs_wallet {
+        match load_wallet(&cli.wallet) { Some(k) => Some(k), None => return Some(Err(String::new())) }
+    } else { None };
+    let me = kp.as_ref().map(|k| public_key_to_address(&k.public_key)).unwrap_or([0; 32]);
+    let r: Result<(), String> = async {
+        match &cli.command {
+            Commands::TokenSetOwner { symbol, to, fee } => {
+                let to = string_to_address(to).ok_or("invalid address")?;
+                let v = submit_token(rpc, kp.as_ref().unwrap(), to, TxAction::TokenSetOwner { symbol: symbol.to_uppercase() }, fee_of(fee)?).await?;
+                println!("🔑 {} now owned by {}", symbol.to_uppercase(), address_to_string(&to));
+                tx_line(&v);
+            }
+            Commands::MultisigCreate { owners, threshold, fee } => {
+                let owners = parse_addrs(owners)?;
+                let fee = creation_fee(rpc, fee).await?;
+                let n = call(rpc, "getNonce", json!({ "address": address_to_string(&me) })).await?;
+                let nonce = n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).unwrap_or(0);
+                let info = call(rpc, "getChainInfo", json!({})).await?;
+                let w = msig_address(info["chainId"].as_str().unwrap_or(""), &me, nonce);
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::MultisigCreate { owners: owners.clone(), threshold: *threshold }, fee).await?;
+                println!("👥 Multisig wallet {} ({} of {})", address_to_string(&w), threshold, owners.len());
+                println!("   Send RJC or tokens to this address like to any other.");
+                tx_line(&v);
+            }
+            Commands::Multisig { address } => {
+                let v = call(rpc, "getMultisig", json!({ "address": address })).await?;
+                print(&v);
+            }
+            Commands::MultisigPay { multisig, expires, fee, .. } | Commands::MultisigMint { multisig, expires, fee, .. } | Commands::MultisigOwners { multisig, expires, fee, .. } => {
+                let w = string_to_address(multisig).ok_or("invalid wallet address")?;
+                let exp = parse_expiry(expires, now_s()).ok_or("invalid --expires")?;
+                let op = match &cli.command {
+                    Commands::MultisigPay { to, amount, asset, .. } => {
+                        let asset = asset.to_uppercase();
+                        let dec = asset_decimals(rpc, &asset).await?;
+                        MsigOp::Transfer { asset, to: string_to_address(to).ok_or("invalid address")?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
+                    }
+                    Commands::MultisigMint { symbol, to, amount, .. } => {
+                        let symbol = symbol.to_uppercase();
+                        let dec = token_decimals(rpc, &symbol).await?;
+                        MsigOp::TokenMint { symbol, to: string_to_address(to).ok_or("invalid address")?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
+                    }
+                    Commands::MultisigOwners { owners, threshold, .. } => MsigOp::SetOwners { owners: parse_addrs(owners)?, threshold: *threshold },
+                    _ => unreachable!(),
+                };
+                let n = call(rpc, "getNonce", json!({ "address": address_to_string(&me) })).await?;
+                let nonce = n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).unwrap_or(0);
+                let info = call(rpc, "getChainInfo", json!({})).await?;
+                let pid = rj_chain::blockchain::transaction::msig_proposal_id(info["chainId"].as_str().unwrap_or(""), &me, nonce);
+                let v = submit_token(rpc, kp.as_ref().unwrap(), w, TxAction::MultisigPropose { wallet: w, op, expires: exp, reference: match &cli.command { Commands::MultisigPay { reference, .. } => reference.clone(), _ => String::new() } }, fee_of(fee)?).await?;
+                println!("📝 Proposal {}", pid.to_hex());
+                println!("   The other owners approve with: rj-cli multisig-approve {}", pid.to_hex());
+                tx_line(&v);
+            }
+            Commands::MultisigApprove { proposal, fee } | Commands::MultisigCancel { proposal, fee } => {
+                let pid = rj_chain::Hash::from_hex(proposal).ok_or("invalid proposal id")?;
+                let p = call(rpc, "getProposal", json!({ "id": proposal })).await?;
+                let w = p["wallet"].as_str().and_then(|a| string_to_address(&format!("RJ{}", a.trim_start_matches("RJ")))).ok_or("proposal without wallet")?;
+                let action = if matches!(cli.command, Commands::MultisigApprove { .. }) { TxAction::MultisigApprove { proposal: pid } } else { TxAction::MultisigCancel { proposal: pid } };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), w, action, fee_of(fee)?).await?;
+                println!("✅ sent");
+                tx_line(&v);
+            }
+            Commands::Pools => {
+                let v = call(rpc, "getPools", json!({})).await?;
+                for p in v["pools"].as_array().cloned().unwrap_or_default() {
+                    let rjc: u64 = p["rjc"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let tok: u64 = p["token"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let dec = p["tokenDecimals"].as_u64().unwrap_or(0) as u8;
+                    println!("{:<10} {} RJC / {} {}", p["symbol"].as_str().unwrap_or(""), format_rjc(rjc), format_units(tok, dec), p["symbol"].as_str().unwrap_or(""));
+                }
+            }
+            Commands::PoolAdd { symbol, rjc, tokens, slippage, fee } => {
+                let symbol = symbol.to_uppercase();
+                let dec = token_decimals(rpc, &symbol).await?;
+                let rjc = parse_rjc(rjc).filter(|v| *v > 0).ok_or("invalid RJC amount")?;
+                let tmax = parse_units(tokens, dec).filter(|v| *v > 0).ok_or("invalid --tokens")?;
+                let pool = call(rpc, "getPool", json!({ "symbol": symbol })).await.ok();
+                let (fee, min_shares) = match &pool {
+                    Some(p) => {
+                        let (r, sh): (u64, u64) = (p["rjc"].as_str().and_then(|x| x.parse().ok()).unwrap_or(1), p["shares"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0));
+                        (fee.as_deref().map_or(Ok(100_000), fee_of)?, minus_pct((rjc as u128 * sh as u128 / r.max(1) as u128) as u64, slippage)?)
+                    }
+                    None => (creation_fee(rpc, fee).await?, 1),
+                };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::PoolAdd { symbol: symbol.clone(), rjc, token_max: tmax, min_shares, deadline: now_s() + 600 }, fee).await?;
+                println!("💧 Liquidity sent to the RJC/{} pool{}", symbol, if pool.is_none() { " (new pool)" } else { "" });
+                tx_line(&v);
+            }
+            Commands::PoolRemove { symbol, shares, slippage, fee } => {
+                let symbol = symbol.to_uppercase();
+                let p = call(rpc, "getPool", json!({ "symbol": symbol })).await?;
+                let acc = call(rpc, "getAddressTxs", json!({ "address": address_to_string(&me), "limit": 1 })).await?;
+                let mine: u64 = acc["poolShares"].as_array().and_then(|a| a.iter().find(|x| x["symbol"] == symbol.as_str())).and_then(|x| x["shares"].as_str()).and_then(|x| x.parse().ok()).unwrap_or(0);
+                let sh = if shares == "all" { mine } else { shares.parse().map_err(|_| "shares must be a number or 'all'")? };
+                let num = |k: &str| p[k].as_str().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) as u128;
+                let (r, t, total) = (num("rjc"), num("token"), num("shares").max(1));
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::PoolRemove { symbol: symbol.clone(), shares: sh,
+                    min_rjc: minus_pct((sh as u128 * r / total) as u64, slippage)?, min_token: minus_pct((sh as u128 * t / total) as u64, slippage)?, deadline: now_s() + 600 }, fee_of(fee)?).await?;
+                println!("💧 {} shares returned", sh);
+                tx_line(&v);
+            }
+            Commands::Swap { symbol, amount, sell_token, slippage, fee } => {
+                let symbol = symbol.to_uppercase();
+                let dec = if *sell_token { token_decimals(rpc, &symbol).await? } else { 8 };
+                let ain = parse_units(amount, dec).filter(|v| *v > 0).ok_or("invalid amount")?;
+                let q = call(rpc, "quoteSwap", json!({ "symbol": symbol, "amountIn": ain.to_string(), "sellRjc": !sell_token })).await?;
+                let out: u64 = q["quote"]["amountOut"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0);
+                if out == 0 {
+                    return Err("Pool too small for this amount".into());
+                }
+                let min_out = minus_pct(out, slippage)?.max(1);
+                let tdec = q["tokenDecimals"].as_u64().unwrap_or(0) as u8;
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::Swap { symbol: symbol.clone(), sell_rjc: !sell_token, amount_in: ain, min_out, deadline: now_s() + 300 }, fee_of(fee)?).await?;
+                if *sell_token {
+                    println!("🔄 {} {} → about {} RJC (at least {})", amount, symbol, format_rjc(out), format_rjc(min_out));
+                } else {
+                    println!("🔄 {} RJC → about {} {} (at least {})", amount, format_units(out, tdec), symbol, format_units(min_out, tdec));
+                }
+                tx_line(&v);
+            }
+            Commands::Validators => {
+                let v = call(rpc, "getValidators", json!({})).await?;
+                print(&v);
+            }
+            Commands::Stake { amount, fee } | Commands::Unstake { amount, fee } => {
+                let amt = parse_rjc(amount).filter(|v| *v > 0).ok_or("invalid amount")?;
+                let stake = matches!(cli.command, Commands::Stake { .. });
+                let action = if stake { TxAction::Stake { amount: amt } } else { TxAction::Unstake { amount: amt } };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, action, fee_of(fee)?).await?;
+                println!("{} {} RJC", if stake { "🔒 Staked" } else { "⏳ Unbonding" }, amount);
+                tx_line(&v);
+            }
+            Commands::Withdraw { fee } => {
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::Withdraw, fee_of(fee)?).await?;
+                println!("💸 Withdraw sent");
+                tx_line(&v);
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }.await;
+    Some(r)
 }
 
 /// "12.5" mit `dec` Nachkommastellen → kleinste Einheit
@@ -252,6 +562,17 @@ fn print(v: &Value) {
 }
 
 async fn run(cli: Cli) -> i32 {
+    if let Some(r) = run_ext(&cli).await {
+        return match r {
+            Ok(()) => 0,
+            Err(e) => {
+                if !e.is_empty() {
+                    eprintln!("❌ {}", e);
+                }
+                1
+            }
+        };
+    }
     let rpc = cli.rpc.as_str();
     let res: Result<(), String> = match cli.command {
         Commands::New => new_wallet(&cli.wallet),
@@ -489,6 +810,7 @@ async fn run(cli: Cli) -> i32 {
                 println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));
             })
         }
+        _ => unreachable!("handled by run_ext"),
     };
     match res {
         Ok(()) => 0,

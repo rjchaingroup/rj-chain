@@ -1,0 +1,638 @@
+//! Tests for multisig, DEX and staking (child module of chain → may use its private functions)
+use super::*;
+use crate::blockchain::ext::{header_hash, isqrt, swap_out, MIN_LIQUIDITY};
+use crate::blockchain::genesis::{Allocation, GenesisStake, PubKey, StakingConfig};
+use crate::blockchain::transaction::{msig_address, BlockHeader, MAX_AMOUNT};
+use crate::consensus::finality::{Checkpoint, Vote};
+
+const T0: i64 = 1_700_000_000;
+
+struct S {
+    chain: Blockchain,
+    vals: Vec<KeyPair>,
+    users: Vec<KeyPair>,
+    /// same transactions applied to a full copy of the state (no `touched` shortcut)
+    full: Ledger,
+}
+
+trait CloneKeys { fn clone_keys(&self) -> Vec<KeyPair>; }
+impl CloneKeys for Vec<KeyPair> {
+    fn clone_keys(&self) -> Vec<KeyPair> { self.iter().map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() }).collect() }
+}
+
+fn addr(k: &KeyPair) -> Address {
+    public_key_to_address(&k.public_key)
+}
+
+fn full_of(c: &Blockchain) -> Ledger {
+    Ledger {
+        balances: c.balances.clone(), nonces: c.nonces.clone(), tokens: c.tokens.clone(), token_balances: c.token_balances.clone(),
+        htlcs: c.htlcs.clone(), x: c.x.clone(),
+    }
+}
+
+fn setup(pos: bool, n_vals: usize) -> S {
+    let vals: Vec<KeyPair> = (0..n_vals).map(|_| KeyPair::generate()).collect();
+    let users: Vec<KeyPair> = (0..4).map(|_| KeyPair::generate()).collect();
+    let staking = pos.then(|| StakingConfig {
+        genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000 }).collect(),
+        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0,
+    });
+    let cfg = GenesisConfig {
+        decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
+        authorities: vals.iter().map(|v| PubKey(v.public_key.clone())).collect(), record_writers: vec![],
+        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(),
+    };
+    let chain = Blockchain::from_genesis(cfg).unwrap();
+    let full = full_of(&chain);
+    S { chain, vals, users, full }
+}
+
+fn t(k: &KeyPair, to: Address, action: TxAction, fee: u64, nonce: u64) -> Transaction {
+    let mut x = Transaction::new_token("test", addr(k), to, action, fee, nonce);
+    x.sign(k).unwrap();
+    x
+}
+
+impl S {
+    fn nonce(&self, k: &KeyPair) -> u64 {
+        self.chain.get_nonce(&addr(k))
+    }
+    /// next slot that belongs to the producer of the next block
+    fn next_slot(&self) -> (i64, &KeyPair) {
+        let mut ts = self.chain.latest_block().timestamp + 1;
+        loop {
+            let pk = self.chain.producer_for(self.chain.height() + 1, ts).to_vec();
+            if let Some(v) = self.vals.iter().find(|v| v.public_key == pk) {
+                return (ts, v);
+            }
+            ts += 1;
+        }
+    }
+    /// one block with these txs; also applies them to the full-state ledger and compares
+    fn block(&mut self, txs: Vec<Transaction>) -> Result<()> {
+        let (ts, v) = self.next_slot();
+        let b = self.chain.build_block(v, txs.clone(), vec![], ts)?;
+        let paddr = addr(v);
+        let mut full = self.full.clone();
+        let c = self.chain.ctx(b.height, b.timestamp);
+        let full_res: Result<()> = txs.iter().try_for_each(|x| Blockchain::apply_tx(&c, &mut full, x, &paddr));
+        let res = self.chain.apply_block(b, false);
+        assert_eq!(res.is_ok(), full_res.is_ok(), "touched and full state disagree on validity: {:?} vs {:?}", res, full_res);
+        if res.is_ok() {
+            self.full = full;
+            // era processing (inactive flags) happens outside apply_tx – take it from the chain
+            for (a, st) in &self.chain.x.stakes {
+                if let Some(f) = self.full.x.stakes.get_mut(a) { f.inactive = st.inactive; }
+            }
+            self.assert_same();
+        }
+        res
+    }
+    fn assert_same(&self) {
+        let nz = |m: &HashMap<Address, u64>| m.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (*k, *v)).collect::<HashMap<_, _>>();
+        let nzt = |m: &HashMap<(String, Address), u64>| m.iter().filter(|(_, v)| **v > 0).map(|(k, v)| (k.clone(), *v)).collect::<HashMap<_, _>>();
+        assert_eq!(nz(&self.chain.balances), nz(&self.full.balances), "balances differ");
+        assert_eq!(nzt(&self.chain.token_balances), nzt(&self.full.token_balances), "token balances differ");
+        assert_eq!(self.chain.tokens, self.full.tokens);
+        assert_eq!(self.chain.x.wallets, self.full.x.wallets);
+        assert_eq!(self.chain.x.proposals, self.full.x.proposals);
+        assert_eq!(self.chain.x.pools, self.full.x.pools);
+        assert_eq!(nzt(&self.chain.x.lp), nzt(&self.full.x.lp));
+        assert_eq!(self.chain.x.stakes, self.full.x.stakes);
+        assert_eq!(self.chain.x.refs, self.full.x.refs);
+    }
+    fn time(&self) -> i64 {
+        self.chain.latest_block().timestamp
+    }
+}
+
+#[test]
+fn multisig_two_of_three() {
+    let mut s = setup(false, 1);
+    let [a, b, c, d] = [&s.users[0], &s.users[1], &s.users[2], &s.users[3]].map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() });
+    let owners = vec![addr(&a), addr(&b), addr(&c)];
+    // fee below the creation fee → refused
+    assert!(s.block(vec![t(&a, addr(&a), TxAction::MultisigCreate { owners: owners.clone(), threshold: 2 }, 9, 0)]).is_err());
+    s.block(vec![t(&a, addr(&a), TxAction::MultisigCreate { owners: owners.clone(), threshold: 2 }, 10, 0)]).unwrap();
+    let w = msig_address("test", &addr(&a), 0);
+    assert_eq!(s.chain.x.wallets[&w].threshold, 2);
+    // fund it
+    let mut fund = Transaction::new("test", addr(&d), w, 50_000, 1, 0);
+    fund.sign(&d).unwrap();
+    s.block(vec![fund]).unwrap();
+    let exp = s.time() + 3600;
+    let pay = MsigOp::Transfer { asset: "RJC".into(), to: addr(&d), amount: 20_000 };
+    // a non-owner cannot propose
+    assert!(s.block(vec![t(&d, w, TxAction::MultisigPropose { wallet: w, op: pay.clone(), expires: exp, reference: String::new() }, 1, 1)]).is_err());
+    let n = s.nonce(&b);
+    s.block(vec![t(&b, w, TxAction::MultisigPropose { wallet: w, op: pay.clone(), expires: exp, reference: String::new() }, 1, n)]).unwrap();
+    let pid = msig_proposal_id("test", &addr(&b), n);
+    assert_eq!(s.chain.x.proposals[&pid].state, "open", "1 of 2 approvals → not executed");
+    assert_eq!(s.chain.get_balance(&w), 50_000);
+    // proposer cannot approve twice, outsider cannot approve
+    assert!(s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: pid }, 1, n + 1)]).is_err());
+    assert!(s.block(vec![t(&d, w, TxAction::MultisigApprove { proposal: pid }, 1, 1)]).is_err());
+    let before = s.chain.get_balance(&addr(&d));
+    let nc = s.nonce(&c);
+    s.block(vec![t(&c, w, TxAction::MultisigApprove { proposal: pid }, 1, nc)]).unwrap();
+    assert_eq!(s.chain.x.proposals[&pid].state, "executed");
+    assert_eq!(s.chain.get_balance(&w), 30_000);
+    assert_eq!(s.chain.get_balance(&addr(&d)), before + 20_000);
+    // executed proposals cannot run again
+    let na = s.nonce(&a);
+    assert!(s.block(vec![t(&a, w, TxAction::MultisigApprove { proposal: pid }, 1, na)]).is_err());
+    // overdraft: the approving tx is refused, the proposal stays open
+    let big = MsigOp::Transfer { asset: "RJC".into(), to: addr(&d), amount: 1_000_000 };
+    s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: big, expires: exp, reference: String::new() }, 1, na)]).unwrap();
+    let pid2 = msig_proposal_id("test", &addr(&a), na);
+    let nb = s.nonce(&b);
+    assert!(s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: pid2 }, 1, nb)]).is_err());
+    // only the proposer may cancel before expiry
+    assert!(s.block(vec![t(&b, w, TxAction::MultisigCancel { proposal: pid2 }, 1, nb)]).is_err());
+    s.block(vec![t(&a, w, TxAction::MultisigCancel { proposal: pid2 }, 1, na + 1)]).unwrap();
+    assert_eq!(s.chain.x.proposals[&pid2].state, "cancelled");
+    assert_eq!(s.chain.x.wallets[&w].open_proposals, 0);
+    // change owners to 1-of-1 (d) – needs 2 approvals
+    let set = MsigOp::SetOwners { owners: vec![addr(&d)], threshold: 1 };
+    let na = s.nonce(&a);
+    s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: set, expires: exp, reference: String::new() }, 1, na)]).unwrap();
+    let pid3 = msig_proposal_id("test", &addr(&a), na);
+    s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: pid3 }, 1, nb)]).unwrap();
+    assert_eq!(s.chain.x.wallets[&w].owners, vec![addr(&d)]);
+    // the old owners lost their rights, d alone can spend
+    let na = s.nonce(&a);
+    assert!(s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: pay.clone(), expires: exp, reference: String::new() }, 1, na)]).is_err());
+    let nd = s.nonce(&d);
+    s.block(vec![t(&d, w, TxAction::MultisigPropose { wallet: w, op: pay, expires: exp, reference: String::new() }, 1, nd)]).unwrap();
+    assert_eq!(s.chain.get_balance(&w), 10_000);
+    // expired proposals cannot be approved
+    let np = s.nonce(&d);
+    let set2 = MsigOp::SetOwners { owners: vec![addr(&a), addr(&d)], threshold: 2 };
+    s.block(vec![t(&d, w, TxAction::MultisigPropose { wallet: w, op: set2, expires: exp, reference: String::new() }, 1, np)]).unwrap();
+    assert_eq!(s.chain.x.wallets[&w].threshold, 2);
+    let pay2 = MsigOp::Transfer { asset: "RJC".into(), to: addr(&a), amount: 1 };
+    let nd = s.nonce(&d);
+    s.block(vec![t(&d, w, TxAction::MultisigPropose { wallet: w, op: pay2, expires: s.time() + 61, reference: String::new() }, 1, nd)]).unwrap();
+    let pid4 = msig_proposal_id("test", &addr(&d), nd);
+    while s.time() < s.chain.x.proposals[&pid4].expires {
+        let n = s.nonce(&c);
+        let mut x = Transaction::new("test", addr(&c), addr(&b), 1, 0, n);
+        x.sign(&c).unwrap();
+        s.block(vec![x]).unwrap();
+    }
+    let na = s.nonce(&a);
+    assert!(s.block(vec![t(&a, w, TxAction::MultisigApprove { proposal: pid4 }, 1, na)]).is_err(), "expired");
+    s.block(vec![t(&a, w, TxAction::MultisigCancel { proposal: pid4 }, 1, na)]).unwrap();
+    assert_eq!(s.chain.total_supply(), 400_000_000);
+}
+
+#[test]
+fn multisig_validation() {
+    let k = KeyPair::generate();
+    let me = addr(&k);
+    for (owners, th) in [(vec![], 1u8), (vec![me, me], 1), (vec![me], 0), (vec![me], 2), (vec![[1u8; 32]; 21], 1)] {
+        assert!(t(&k, me, TxAction::MultisigCreate { owners, threshold: th }, 10, 0).validate().is_err());
+    }
+    assert!(t(&k, me, TxAction::MultisigCreate { owners: vec![me, [2; 32]], threshold: 2 }, 10, 0).validate().is_ok());
+    // a signature for one action never fits another (the action is part of the signed data)
+    let mut x = t(&k, me, TxAction::MultisigCreate { owners: vec![me, [2; 32]], threshold: 2 }, 10, 0);
+    x.action = TxAction::MultisigCreate { owners: vec![me, [3; 32]], threshold: 2 };
+    assert!(x.validate().is_err());
+    // JSON round trip keeps the signature valid
+    let ok = t(&k, me, TxAction::Swap { symbol: "USDT".into(), sell_rjc: true, amount_in: 5, min_out: 1, deadline: 9 }, 1, 0);
+    let back: Transaction = serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+    assert_eq!(back, ok);
+    assert!(back.validate().is_ok());
+}
+
+#[test]
+fn token_owned_by_multisig_mints() {
+    let mut s = setup(false, 1);
+    let [a, b] = [&s.users[0], &s.users[1]].map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() });
+    s.block(vec![t(&a, addr(&a), TxAction::MultisigCreate { owners: vec![addr(&a), addr(&b)], threshold: 2 }, 10, 0)]).unwrap();
+    let w = msig_address("test", &addr(&a), 0);
+    s.block(vec![t(&a, addr(&a), TxAction::TokenCreate { symbol: "WUSDT".into(), name: "Wrapped USDT".into(), decimals: 6, supply: 0, mintable: true }, 10, 1)]).unwrap();
+    // b is not the owner
+    assert!(s.block(vec![t(&b, w, TxAction::TokenSetOwner { symbol: "WUSDT".into() }, 1, 0)]).is_err());
+    s.block(vec![t(&a, w, TxAction::TokenSetOwner { symbol: "WUSDT".into() }, 1, 2)]).unwrap();
+    assert_eq!(s.chain.tokens["WUSDT"].owner, w);
+    // a alone can no longer mint
+    assert!(s.block(vec![t(&a, addr(&a), TxAction::TokenMint { symbol: "WUSDT".into(), amount: 5 }, 1, 3)]).is_err());
+    let exp = s.time() + 600;
+    s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: MsigOp::TokenMint { symbol: "WUSDT".into(), to: addr(&b), amount: 777 }, expires: exp, reference: String::new() }, 1, 3)]).unwrap();
+    let pid = msig_proposal_id("test", &addr(&a), 3);
+    s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: pid }, 1, 0)]).unwrap();
+    assert_eq!(s.chain.get_token_balance("WUSDT", &addr(&b)), 777);
+    assert_eq!(s.chain.tokens["WUSDT"].supply, 777);
+}
+
+#[test]
+fn dex_pool_swap_and_withdraw() {
+    let mut s = setup(false, 1);
+    let [a, b] = [&s.users[0], &s.users[1]].map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() });
+    s.block(vec![t(&a, addr(&a), TxAction::TokenCreate { symbol: "USDT".into(), name: "Test USDT".into(), decimals: 6, supply: 10_000_000, mintable: false }, 10, 0)]).unwrap();
+    let dl = s.time() + 1000;
+    let add = |rjc, tmax, n, fee| t(&a, addr(&a), TxAction::PoolAdd { symbol: "USDT".into(), rjc, token_max: tmax, min_shares: 1, deadline: dl }, fee, n);
+    assert!(s.block(vec![add(1_000_000, 2_000_000, 1, 1)]).is_err(), "creating a pool needs the creation fee");
+    assert!(s.block(vec![add(10, 10, 1, 10)]).is_err(), "first deposit too small");
+    s.block(vec![add(1_000_000, 2_000_000, 1, 10)]).unwrap();
+    let p = s.chain.x.pools["USDT"].clone();
+    assert_eq!((p.rjc, p.token), (1_000_000, 2_000_000));
+    let first = isqrt(2_000_000_000_000) as u64;
+    assert_eq!(p.shares, first);
+    assert_eq!(s.chain.x.lp[&("USDT".to_string(), addr(&a))], first - MIN_LIQUIDITY);
+    // second deposit at the same ratio; token_max too small → refused
+    assert!(s.block(vec![add(100_000, 199_999, 2, 1)]).is_err());
+    s.block(vec![add(100_000, 200_000, 2, 1)]).unwrap();
+    // b buys tokens with RJC
+    let k_before = s.chain.x.pools["USDT"].rjc as u128 * s.chain.x.pools["USDT"].token as u128;
+    let expect = swap_out(50_000, 1_100_000, 2_200_000);
+    let sw = |amount_in, min_out, sell_rjc, n, dl| t(&b, addr(&b), TxAction::Swap { symbol: "USDT".into(), sell_rjc, amount_in, min_out, deadline: dl }, 1, n);
+    assert!(s.block(vec![sw(50_000, expect + 1, true, 0, dl)]).is_err(), "slippage protection");
+    assert!(s.block(vec![sw(50_000, 1, true, 0, s.time())]).is_err(), "deadline passed (block is later)");
+    s.block(vec![sw(50_000, expect, true, 0, dl)]).unwrap();
+    assert_eq!(s.chain.get_token_balance("USDT", &addr(&b)), expect);
+    let p = s.chain.x.pools["USDT"].clone();
+    assert!(p.rjc as u128 * p.token as u128 >= k_before, "constant product never shrinks");
+    // and sells them back: gets less RJC than paid (fee)
+    let back = swap_out(expect, p.token, p.rjc);
+    s.block(vec![sw(expect, back, false, 1, dl)]).unwrap();
+    assert!(back < 50_000);
+    // cannot take more shares than owned; withdrawing all own shares leaves the locked minimum
+    let mine = s.chain.x.lp[&("USDT".to_string(), addr(&a))];
+    let rm = |shares, n| t(&a, addr(&a), TxAction::PoolRemove { symbol: "USDT".into(), shares, min_rjc: 0, min_token: 0, deadline: dl }, 1, n);
+    assert!(s.block(vec![rm(mine + 1, 3)]).is_err());
+    s.block(vec![rm(mine, 3)]).unwrap();
+    let p = s.chain.x.pools["USDT"].clone();
+    assert_eq!(p.shares, MIN_LIQUIDITY);
+    assert!(p.rjc > 0 && p.token > 0, "pool never empties");
+    // RJC and USDT supply unchanged by all of this
+    assert_eq!(s.chain.total_supply(), 400_000_000);
+    let usdt: u64 = s.chain.token_balances.iter().filter(|((sym, _), _)| sym == "USDT").map(|(_, v)| *v).sum::<u64>() + p.token;
+    assert_eq!(usdt, 10_000_000);
+    // b has no shares
+    assert!(s.block(vec![t(&b, addr(&b), TxAction::PoolRemove { symbol: "USDT".into(), shares: 1, min_rjc: 0, min_token: 0, deadline: dl }, 1, 2)]).is_err());
+}
+
+#[test]
+fn swap_math_rounds_for_the_pool() {
+    assert_eq!(swap_out(0, 100, 100), 0);
+    assert_eq!(swap_out(1, 1, 1), 0);
+    assert_eq!(swap_out(1000, 1000, 1000), 499); // 1000 − ceil(10^6/(1000+997)) = 1000 − 501
+    // large numbers do not overflow
+    let big = swap_out(MAX_AMOUNT, MAX_AMOUNT, MAX_AMOUNT);
+    assert!(big < MAX_AMOUNT && big > MAX_AMOUNT / 3);
+    for n in [0u128, 1, 2, 3, 4, 15, 16, 17, u64::MAX as u128 * 7] {
+        let r = isqrt(n);
+        assert!(r * r <= n && (r + 1) * (r + 1) > n);
+    }
+}
+
+#[test]
+fn pos_era_change_unstake_withdraw() {
+    let mut s = setup(true, 2);
+    let u = KeyPair { public_key: s.users[0].public_key.clone(), secret_key: s.users[0].secret_key.clone() };
+    assert!(s.chain.validators().pos);
+    assert_eq!(s.chain.validators().len(), 2);
+    assert_eq!(s.chain.total_supply(), 400_000_000 + 2_000_000);
+    // below min_stake → stays a candidate only
+    s.block(vec![t(&u, addr(&u), TxAction::Stake { amount: 400_000 }, 1, 0)]).unwrap();
+    s.block(vec![t(&u, addr(&u), TxAction::Stake { amount: 1_600_000 }, 1, 1)]).unwrap();
+    assert_eq!(s.chain.x.stakes[&addr(&u)].bonded, 2_000_000);
+    assert_eq!(s.chain.validators().len(), 2, "set changes only at the era boundary");
+    s.vals.push(KeyPair { public_key: u.public_key.clone(), secret_key: u.secret_key.clone() });
+    while s.chain.height() % 5 != 0 {
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    let set = s.chain.validators().clone();
+    assert_eq!(set.len(), 3);
+    assert_eq!(set.members[0].0 .0, u.public_key, "largest stake first");
+    assert_eq!(set.weight(&u.public_key), 2_000_000);
+    // the new validator now produces blocks in some slots
+    let mut produced = false;
+    for _ in 0..30 {
+        let (_, v) = s.next_slot();
+        produced |= v.public_key == u.public_key;
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    assert!(produced);
+    // unstake: nothing to withdraw while still validator / before the period ends
+    let n = s.nonce(&u);
+    s.block(vec![t(&u, addr(&u), TxAction::Unstake { amount: 2_000_000 }, 1, n)]).unwrap();
+    assert!(s.block(vec![t(&u, addr(&u), TxAction::Withdraw, 1, n + 1)]).is_err());
+    assert!(s.block(vec![t(&u, addr(&u), TxAction::Unstake { amount: 1 }, 1, n + 1)]).is_err(), "nothing bonded left");
+    // run until the next era removed it and the unbonding time passed
+    while s.chain.validators().contains(&u.public_key) || s.time() < s.chain.x.stakes[&addr(&u)].unbonding[0].1 {
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    let before = s.chain.get_balance(&addr(&u));
+    let n = s.nonce(&u);
+    s.block(vec![t(&u, addr(&u), TxAction::Withdraw, 1, n)]).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&u)), before + 2_000_000 - 1);
+    // replay gives the same sets and state
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.vsets, s.chain.vsets);
+    assert_eq!(again.x.stakes, s.chain.x.stakes);
+}
+
+#[test]
+fn pos_staking_off_on_poa() {
+    let mut s = setup(false, 1);
+    let u = KeyPair { public_key: s.users[0].public_key.clone(), secret_key: s.users[0].secret_key.clone() };
+    assert!(s.block(vec![t(&u, addr(&u), TxAction::Stake { amount: 5 }, 1, 0)]).is_err());
+}
+
+#[test]
+fn pos_slash_double_vote_and_double_block() {
+    let mut s = setup(true, 3);
+    let reporter = KeyPair { public_key: s.users[0].public_key.clone(), secret_key: s.users[0].secret_key.clone() };
+    let gh = s.chain.blocks[0].hash;
+    let cheat = KeyPair { public_key: s.vals[1].public_key.clone(), secret_key: s.vals[1].secret_key.clone() };
+    let g0 = Checkpoint { height: 0, hash: gh, epoch: 0 };
+    let x1 = Checkpoint { height: 1, hash: crate::crypto::hash_sha512(b"x"), epoch: 5 };
+    let x2 = Checkpoint { height: 1, hash: crate::crypto::hash_sha512(b"y"), epoch: 5 };
+    let va = Vote::sign(&cheat, &gh, g0, x1).unwrap();
+    let vb = Vote::sign(&cheat, &gh, g0, x2).unwrap();
+    // the same vote twice is no proof
+    assert!(s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashVotes { a: Box::new(va.clone()), b: Box::new(va.clone()) }, 1, 0)]).is_err());
+    // forged signature is no proof
+    let mut forged = vb.clone();
+    forged.signature[10] ^= 1;
+    assert!(s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashVotes { a: Box::new(va.clone()), b: Box::new(forged) }, 1, 0)]).is_err());
+    let before = s.chain.get_balance(&addr(&reporter));
+    let supply = s.chain.total_supply();
+    s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashVotes { a: Box::new(va.clone()), b: Box::new(vb.clone()) }, 1, 0)]).unwrap();
+    let st = &s.chain.x.stakes[&addr(&cheat)];
+    assert!(st.jailed);
+    assert_eq!(st.bonded, 500_000);
+    assert_eq!(s.chain.get_balance(&addr(&reporter)), before - 1 + 50_000, "10 % of the slashed 500 000");
+    assert_eq!(s.chain.total_supply(), supply - 450_000, "the rest is burned");
+    assert!(!s.chain.validators().contains(&cheat.public_key), "removed from the set right away");
+    // only once
+    assert!(s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashVotes { a: Box::new(va), b: Box::new(vb) }, 1, 1)]).is_err());
+    // cannot stake again
+    assert!(s.chain.check_transaction(&t(&cheat, addr(&cheat), TxAction::Stake { amount: 1 }, 0, 0)).is_err());
+
+    // double block: two different blocks for one slot by validator 3
+    let v3 = KeyPair { public_key: s.vals[2].public_key.clone(), secret_key: s.vals[2].secret_key.clone() };
+    let mk = |ts: i64, root: &[u8]| {
+        let mut b = Block::new(7, ts, crate::crypto::hash_sha512(root), vec![], vec![]);
+        crate::consensus::sign_block(&mut b, &v3).unwrap();
+        BlockHeader { height: b.height, timestamp: b.timestamp, previous_hash: b.previous_hash, transactions_root: b.transactions_root,
+            records_root: b.records_root, producer: b.producer.clone(), signature: b.signature.clone() }
+    };
+    let (h1, h2, h3) = (mk(T0 + 50, b"a"), mk(T0 + 50, b"b"), mk(T0 + 51, b"b"));
+    assert_eq!(header_hash(&h1), { let mut b = Block::new(7, T0 + 50, crate::crypto::hash_sha512(b"a"), vec![], vec![]); b.producer = v3.public_key.clone(); b.calculate_hash() });
+    assert!(s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashBlocks { a: Box::new(h1.clone()), b: Box::new(h3) }, 1, 1)]).is_err(), "different slots");
+    s.block(vec![t(&reporter, addr(&reporter), TxAction::SlashBlocks { a: Box::new(h1), b: Box::new(h2) }, 1, 1)]).unwrap();
+    assert!(s.chain.x.stakes[&addr(&v3)].jailed);
+    assert_eq!(s.chain.validators().len(), 1);
+}
+
+#[test]
+fn pos_finality_weighs_stake() {
+    use crate::consensus::finality::Finality;
+    // stakes 1 000 000 each but one validator gets much more → it alone has > 2/3
+    let mut s = setup(true, 3);
+    let big = KeyPair { public_key: s.vals[0].public_key.clone(), secret_key: s.vals[0].secret_key.clone() };
+    let set = s.chain.validators().clone();
+    assert!(!set.is_quorum(2_000_000), "exactly 2/3 is not enough for PoS");
+    assert!(set.is_quorum(2_000_001));
+    let n = s.nonce(&big);
+    let mut fund = Transaction::new("test", addr(&s.users[0]), addr(&big), 10_000_000, 0, 0);
+    fund.sign(&s.users[0]).unwrap();
+    s.block(vec![fund]).unwrap();
+    s.block(vec![t(&big, addr(&big), TxAction::Stake { amount: 9_000_000 }, 0, n)]).unwrap();
+    while s.chain.height() % 5 != 0 {
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    let set = s.chain.validators();
+    assert_eq!(set.weight(&big.public_key), 10_000_000);
+    assert!(set.is_quorum(10_000_000), "10M of 12M > 2/3");
+    let f = Finality::load(&s.chain, None).unwrap();
+    assert_eq!(f.validators, 3);
+}
+
+#[test]
+fn poa_testnet2_rules_unchanged() {
+    // the old networks: ext actions refused, producer round robin as before
+    let auth: Vec<KeyPair> = (0..3).map(|_| KeyPair::generate()).collect();
+    let cfg = GenesisConfig {
+        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, chain_id: "rj-testnet-2".into(), timestamp: T0,
+        authorities: auth.iter().map(|a| PubKey(a.public_key.clone())).collect(), record_writers: vec![], allocations: vec![], message: "t".into(),
+    };
+    let c = Blockchain::from_genesis(cfg.clone()).unwrap();
+    for ts in [T0, T0 + 5, T0 + 10, T0 + 15, T0 + 1234] {
+        let i = (cfg.slot(ts).rem_euclid(3)) as usize;
+        assert_eq!(c.producer_for(1, ts), auth[i].public_key.as_slice());
+    }
+    let k = KeyPair::generate();
+    let x = t(&k, addr(&k), TxAction::Stake { amount: 1 }, 1, 0);
+    let mut x2 = x.clone();
+    x2.chain_id = "rj-testnet-2".into();
+    x2.sign(&k).unwrap();
+    assert!(c.check_transaction(&x2).unwrap_err().to_string().contains("not active"));
+}
+
+/// Random transactions of every kind: the shortcut state (`touched`) must always equal the full
+/// state, and RJC/token supply must never change (no rewards, no slashing in this run)
+#[test]
+fn random_ext_transactions_keep_state_consistent() {
+    let mut s = setup(true, 1);
+    // users may stake enough to become validators – they then produce blocks too
+    for u in s.users.clone_keys() { s.vals.push(u); }
+    let ks: Vec<KeyPair> = s.users.iter().map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() }).collect();
+    let mut rng = 0x9E3779B97F4A7C15u64;
+    let mut next = move |n: u64| { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng % n.max(1) };
+    // setup: a token, a pool, a wallet
+    s.block(vec![t(&ks[0], addr(&ks[0]), TxAction::TokenCreate { symbol: "TT".into(), name: "T".into(), decimals: 2, supply: 50_000_000, mintable: true }, 10, 0)]).unwrap();
+    let mut give = Transaction::new_token("test", addr(&ks[0]), addr(&ks[1]), TxAction::TokenTransfer { symbol: "TT".into(), amount: 20_000_000 }, 0, 1);
+    give.sign(&ks[0]).unwrap();
+    s.block(vec![give]).unwrap();
+    s.block(vec![t(&ks[0], addr(&ks[0]), TxAction::PoolAdd { symbol: "TT".into(), rjc: 5_000_000, token_max: 5_000_000, min_shares: 1, deadline: i64::MAX }, 10, 2)]).unwrap();
+    let owners: Vec<Address> = ks.iter().take(3).map(addr).collect();
+    s.block(vec![t(&ks[0], addr(&ks[0]), TxAction::MultisigCreate { owners: owners.clone(), threshold: 2 }, 10, 3)]).unwrap();
+    let w = msig_address("test", &addr(&ks[0]), 3);
+    let rjc0 = s.chain.total_supply();
+    let tt = |c: &Blockchain| c.token_balances.iter().filter(|((x, _), _)| x == "TT").map(|(_, v)| *v).sum::<u64>() + c.x.pools.get("TT").map_or(0, |p| p.token);
+    let tt0 = tt(&s.chain);
+    let mut props: Vec<Hash> = vec![];
+    let mut ok = 0;
+    for _round in 0..60 {
+        let mut txs = vec![];
+        let mut used = std::collections::HashSet::new();
+        for _ in 0..4 {
+            let i = next(4) as usize;
+            if !used.insert(i) { continue; }
+            let k = &ks[i];
+            let me = addr(k);
+            let n = s.chain.get_nonce(&me);
+            let amt = 1 + next(3_000_000);
+            let action = match next(11) {
+                0 => TxAction::Swap { symbol: "TT".into(), sell_rjc: next(2) == 0, amount_in: amt, min_out: 0, deadline: i64::MAX },
+                1 => TxAction::PoolAdd { symbol: "TT".into(), rjc: amt, token_max: amt * 2, min_shares: 0, deadline: i64::MAX },
+                2 => TxAction::PoolRemove { symbol: "TT".into(), shares: 1 + next(2_000_000), min_rjc: 0, min_token: 0, deadline: i64::MAX },
+                3 => TxAction::Stake { amount: amt },
+                4 => TxAction::Unstake { amount: amt },
+                5 => TxAction::Withdraw,
+                6 => TxAction::MultisigPropose { wallet: w, op: MsigOp::Transfer { asset: if next(2) == 0 { "RJC".into() } else { "TT".into() }, to: owners[next(3) as usize], amount: 1 + next(100_000) }, expires: s.time() + 1000, reference: if next(4) == 0 { format!("r{}", next(3)) } else { String::new() } },
+                7 if !props.is_empty() => TxAction::MultisigApprove { proposal: props[next(props.len() as u64) as usize] },
+                8 => TxAction::TokenTransfer { symbol: "TT".into(), amount: amt },
+                9 => { let mut x = Transaction::new("test", me, w, amt, 1, n); x.sign(k).unwrap(); txs.push(x); continue; }
+                _ => TxAction::MultisigPropose { wallet: w, op: MsigOp::TokenMint { symbol: "TT".into(), to: me, amount: 5 }, expires: s.time() + 1000, reference: String::new() },
+            };
+            let to = match &action {
+                TxAction::MultisigPropose { .. } | TxAction::MultisigApprove { .. } => w,
+                TxAction::TokenTransfer { .. } => addr(&ks[(i + 1) % 4]),
+                _ => me,
+            };
+            if matches!(action, TxAction::MultisigPropose { .. }) { props.push(msig_proposal_id("test", &me, n)); }
+            txs.push(t(k, to, action, 1, n));
+        }
+        // whole block first; if it is invalid, the txs one by one (valid ones get in)
+        if s.block(txs.clone()).is_ok() { ok += txs.len(); continue; }
+        for x in txs {
+            let mut x = x;
+            let n = s.chain.get_nonce(&x.from);
+            if x.nonce != n { x.nonce = n; let k = ks.iter().find(|k| addr(k) == x.from).unwrap(); x.sign(k).unwrap(); }
+            if s.block(vec![x]).is_ok() { ok += 1; }
+        }
+    }
+    assert!(ok > 60, "enough valid transactions ({})", ok);
+    // TokenMint through the wallet is refused (owner is ks[0], not the wallet) → supply constant
+    assert_eq!(s.chain.total_supply(), rjc0);
+    assert_eq!(tt(&s.chain), tt0);
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.latest_block().hash, s.chain.latest_block().hash);
+    assert_eq!(again.x.pools, s.chain.x.pools);
+}
+
+#[test]
+fn storage_roundtrip_of_ext_actions() {
+    let k = KeyPair::generate();
+    let me = addr(&k);
+    let txs = vec![
+        t(&k, me, TxAction::MultisigCreate { owners: vec![me, [5; 32]], threshold: 1 }, 10, 0),
+        t(&k, me, TxAction::Swap { symbol: "USDT".into(), sell_rjc: false, amount_in: u64::MAX / 3, min_out: 7, deadline: 99 }, 1, 1),
+        t(&k, me, TxAction::Withdraw, 1, 2),
+    ];
+    let mut b = Block::new(1, T0, Hash::zero(), txs, vec![]);
+    crate::consensus::sign_block(&mut b, &k).unwrap();
+    let enc = crate::storage::encode_for_test(&b).unwrap();
+    let back = crate::storage::decode_for_test(&enc[4..]).unwrap();
+    assert_eq!(back, b);
+    let _ = MAX_AMOUNT;
+}
+
+/// A node that is still syncing must not weigh votes with an outdated validator set (it would
+/// justify a checkpoint the real set never justified – seen in the 4-node test, stalled finality)
+#[test]
+fn pos_lagging_node_does_not_justify_with_old_set() {
+    use crate::consensus::finality::Finality;
+    let mut s = setup(true, 2);
+    let u = s.users.clone_keys().remove(0);
+    s.vals.push(KeyPair { public_key: u.public_key.clone(), secret_key: u.secret_key.clone() });
+    s.block(vec![t(&u, addr(&u), TxAction::Stake { amount: 2_000_000 }, 1, 0)]).unwrap();
+    while s.chain.height() < 7 {
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    assert_eq!(s.chain.validators_at(6).len(), 3, "set changed after block 5");
+    let gh = s.chain.blocks[0].hash;
+    let cp = |h: u64, e: u64| Checkpoint { height: h, hash: s.chain.blocks[h as usize].hash, epoch: e };
+    let (src, tgt) = (cp(5, 10), cp(6, 11));
+    let votes: Vec<Vote> = s.vals[..2].iter().map(|k| Vote::sign(k, &gh, src, tgt).unwrap()).collect();
+    let now = (T0 + 24) * 1000;
+    // full node: 2 of 4 M stake is no quorum
+    let mut full = Finality::load(&s.chain, None).unwrap();
+    for v in &votes { let _ = full.add_vote(v.clone(), &s.chain.genesis, now); }
+    assert!(!full.is_justified(&tgt));
+    // lagging node (only blocks 1..4): must not count them either
+    let lag = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..=4].to_vec()).unwrap();
+    let mut f = Finality::load(&lag, None).unwrap();
+    for v in &votes { let _ = f.add_vote(v.clone(), &lag.genesis, now); }
+    assert!(!f.is_justified(&tgt) && !f.is_justified(&src), "outdated set must not justify");
+}
+
+#[test]
+fn pos_offline_validator_becomes_inactive() {
+    // era of 40 blocks, 4 validators with equal stake: expected 10 blocks each; validator 4 is offline
+    let mut s = setup(true, 4);
+    if let Some(st) = s.chain.genesis.staking.as_mut() { st.era_blocks = 40; st.max_validators = 10; }
+    let s_chain = Blockchain::from_genesis(s.chain.genesis.clone()).unwrap();
+    s.chain = s_chain;
+    s.full = full_of(&s.chain);
+    let offline = s.vals.pop().unwrap();
+    while s.chain.height() < 40 {
+        // skip slots of the offline validator (next_slot only finds the online ones)
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    assert!(s.chain.x.stakes[&addr(&offline)].inactive);
+    assert!(!s.chain.validators().contains(&offline.public_key));
+    assert_eq!(s.chain.validators().len(), 3);
+    assert!(s.chain.x.stakes.values().filter(|x| x.address != addr(&offline)).all(|x| !x.inactive));
+    // it comes back with a Stake transaction (any amount) – in the set again after the next era
+    let mut fund = Transaction::new("test", addr(&s.users[0]), addr(&offline), 10, 0, 0);
+    fund.sign(&s.users[0]).unwrap();
+    s.block(vec![fund]).unwrap();
+    s.block(vec![t(&offline, addr(&offline), TxAction::Stake { amount: 1 }, 0, 0)]).unwrap();
+    assert!(!s.chain.x.stakes[&addr(&offline)].inactive);
+}
+
+#[test]
+fn transfer_with_memo() {
+    let mut s = setup(false, 1);
+    let a = s.users.clone_keys().remove(0);
+    let mut x = Transaction::new_token("test", addr(&a), [8; 32], TxAction::TransferMemo { memo: "TRON:TXyz123".into() }, 1, 0);
+    x.amount = 500;
+    x.sign(&a).unwrap();
+    assert!(x.validate().is_ok());
+    s.block(vec![x]).unwrap();
+    assert_eq!(s.chain.get_balance(&[8; 32]), 500);
+    assert_eq!(s.chain.total_supply(), 400_000_000);
+    let mut bad = Transaction::new_token("test", addr(&a), [8; 32], TxAction::TransferMemo { memo: "x\n".into() }, 1, 1);
+    bad.amount = 5;
+    bad.sign(&a).unwrap();
+    assert!(bad.validate().is_err());
+    let mut zero = Transaction::new_token("test", addr(&a), [8; 32], TxAction::TransferMemo { memo: "x".into() }, 1, 1);
+    zero.sign(&a).unwrap();
+    assert!(zero.validate().is_err());
+}
+
+#[test]
+fn multisig_reference_is_unique() {
+    let mut s = setup(false, 1);
+    let [a, b] = [&s.users[0], &s.users[1]].map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() });
+    s.block(vec![t(&a, addr(&a), TxAction::MultisigCreate { owners: vec![addr(&a), addr(&b)], threshold: 2 }, 10, 0)]).unwrap();
+    let w = msig_address("test", &addr(&a), 0);
+    let mut fund = Transaction::new("test", addr(&b), w, 1000, 0, 0);
+    fund.sign(&b).unwrap();
+    s.block(vec![fund]).unwrap();
+    let exp = s.time() + 600;
+    let pay = |r: &str| TxAction::MultisigPropose { wallet: w, op: MsigOp::Transfer { asset: "RJC".into(), to: [4; 32], amount: 10 }, expires: exp, reference: r.into() };
+    s.block(vec![t(&a, w, pay("tron:burn:1"), 1, 1)]).unwrap();
+    let p1 = msig_proposal_id("test", &addr(&a), 1);
+    // same reference again → refused (also by the other owner)
+    assert!(s.block(vec![t(&b, w, pay("tron:burn:1"), 1, 1)]).is_err());
+    s.block(vec![t(&b, w, pay("tron:burn:2"), 1, 1)]).unwrap();
+    // after cancelling, the reference can be used again
+    s.block(vec![t(&a, w, TxAction::MultisigCancel { proposal: p1 }, 1, 2)]).unwrap();
+    s.block(vec![t(&b, w, pay("tron:burn:1"), 1, 2)]).unwrap();
+    let p3 = msig_proposal_id("test", &addr(&b), 2);
+    s.block(vec![t(&a, w, TxAction::MultisigApprove { proposal: p3 }, 1, 3)]).unwrap();
+    assert_eq!(s.chain.get_balance(&[4; 32]), 10);
+    // executed → never again
+    assert!(s.block(vec![t(&a, w, pay("tron:burn:1"), 1, 4)]).is_err());
+}

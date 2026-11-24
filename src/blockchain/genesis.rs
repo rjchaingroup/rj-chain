@@ -42,6 +42,87 @@ pub struct GenesisConfig {
     /// Mindestgebühr für das Anlegen eines Tokens (Schutz vor Spam-Tokens), Standard 100 RJC
     #[serde(default = "default_token_create_fee", with = "crate::u64str")]
     pub token_create_fee: u64,
+    /// Proof of stake (since rj-testnet-3). None = proof of authority with the fixed `authorities`.
+    /// Omitted from the hash when None, so older genesis files keep their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staking: Option<StakingConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GenesisStake {
+    pub public_key: PubKey,
+    #[serde(with = "crate::u64str")]
+    pub amount: u64,
+}
+
+/// Proof of stake parameters. The validator set is recomputed from the bonded stakes every
+/// `era_blocks` blocks; a validator's weight (block slots and finality votes) is its stake.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StakingConfig {
+    /// Validators at the start (they must also be listed in `authorities`)
+    pub genesis_stakes: Vec<GenesisStake>,
+    /// Smallest stake that can become a validator
+    #[serde(with = "crate::u64str")]
+    pub min_stake: u64,
+    pub max_validators: u32,
+    /// Seconds before unbonded RJC can be withdrawn (slashing still possible until then)
+    pub unbonding_secs: i64,
+    /// The validator set changes only every this many blocks
+    pub era_blocks: u64,
+    /// Percent of the stake taken from a validator caught signing conflicting votes/blocks
+    pub slash_pct: u8,
+    /// Percent of the slashed amount paid to whoever submitted the proof (the rest is burned)
+    pub reporter_pct: u8,
+    /// New RJC per block for the producer (0 = fees only; tokenomics not decided yet)
+    #[serde(default, with = "crate::u64str")]
+    pub block_reward: u64,
+}
+
+/// Validators with their weight (PoA: every authority weight 1; PoS: bonded stake)
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ValidatorSet {
+    pub members: Vec<(PubKey, u64)>,
+    pub pos: bool,
+}
+
+impl ValidatorSet {
+    pub fn total(&self) -> u64 {
+        self.members.iter().map(|m| m.1).sum()
+    }
+    pub fn weight(&self, pk: &[u8]) -> u64 {
+        self.members.iter().find(|m| m.0 .0 == pk).map_or(0, |m| m.1)
+    }
+    pub fn contains(&self, pk: &[u8]) -> bool {
+        self.weight(pk) > 0
+    }
+    pub fn len(&self) -> usize {
+        self.members.len()
+    }
+    /// PoA keeps the old rule (≥ 2/3 of the validators, rounded up). PoS needs strictly more than
+    /// 2/3 of the stake, so two conflicting quorums always share > 1/3 of the stake.
+    pub fn is_quorum(&self, w: u64) -> bool {
+        if self.pos {
+            (w as u128) * 3 > (self.total() as u128) * 2
+        } else {
+            w as usize >= crate::consensus::finality::quorum(self.members.len())
+        }
+    }
+    /// Producer of a slot: PoA round robin (unchanged), PoS a stake-weighted pseudo-random pick
+    pub fn producer_for_slot(&self, slot: i64) -> &PubKey {
+        if !self.pos {
+            let n = self.members.len().max(1) as i64;
+            return &self.members[slot.rem_euclid(n) as usize].0;
+        }
+        let h = hash_sha512(&bincode::serialize(&("RJ-SLOT-v1", slot)).unwrap());
+        let mut r = u64::from_le_bytes(h[..8].try_into().unwrap()) % self.total().max(1);
+        for (pk, w) in &self.members {
+            if r < *w {
+                return pk;
+            }
+            r -= w;
+        }
+        &self.members[0].0
+    }
 }
 
 fn default_decimals() -> u8 {
@@ -68,10 +149,12 @@ impl GenesisConfig {
         timestamp.div_euclid(self.block_time.max(1) as i64)
     }
 
-    /// Welcher Validator in diesem Slot einen Block erzeugen darf (reihum)
-    pub fn producer_for(&self, timestamp: i64) -> &PubKey {
-        let n = self.authorities.len().max(1) as i64;
-        &self.authorities[self.slot(timestamp).rem_euclid(n) as usize]
+    /// Validator set at block 1
+    pub fn initial_validators(&self) -> ValidatorSet {
+        match &self.staking {
+            None => ValidatorSet { members: self.authorities.iter().map(|a| (a.clone(), 1)).collect(), pos: false },
+            Some(s) => ValidatorSet { members: s.genesis_stakes.iter().map(|g| (g.public_key.clone(), g.amount)).collect(), pos: true },
+        }
     }
 
     pub fn may_write_records(&self, pk: &[u8]) -> bool {

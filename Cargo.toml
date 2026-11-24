@@ -14,6 +14,10 @@ path = "src/main.rs"
 name = "rj-cli"
 path = "src/bin/rj-cli.rs"
 
+[[bin]]
+name = "rj-watch"
+path = "src/bin/rj-watch.rs"
+
 [dependencies]
 sha2 = "0.10"
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
@@ -37,3 +41,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 [dev-dependencies]
 criterion = "0.5"
+
+# Consensus code: an arithmetic overflow must stop with an error, never wrap silently
+[profile.release]
+overflow-checks = true

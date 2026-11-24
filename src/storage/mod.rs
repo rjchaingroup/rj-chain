@@ -37,6 +37,8 @@ mod bin {
         HtlcLock { asset: String, amount: u64, hashlock: Vec<u8>, timelock: i64 },
         HtlcClaim { id: Hash, preimage: Vec<u8> },
         HtlcRefund { id: Hash },
+        /// every action since testnet-3, as its JSON (keeps this mirror small and future-proof)
+        Json(String),
     }
     #[derive(Serialize, Deserialize)]
     struct BinTx {
@@ -61,11 +63,12 @@ mod bin {
             TxAction::HtlcLock { asset, amount, hashlock, timelock } => BinAction::HtlcLock { asset: asset.clone(), amount: *amount, hashlock: hashlock.clone(), timelock: *timelock },
             TxAction::HtlcClaim { id, preimage } => BinAction::HtlcClaim { id: *id, preimage: preimage.clone() },
             TxAction::HtlcRefund { id } => BinAction::HtlcRefund { id: *id },
+            a => BinAction::Json(serde_json::to_string(a).expect("action to JSON")),
         };
         BinTx { chain_id: t.chain_id.clone(), from: t.from, to: t.to, amount: t.amount, fee: t.fee, nonce: t.nonce, timestamp: t.timestamp,
             signature: t.signature.clone(), public_key: t.public_key.clone(), action }
     }
-    fn tx_from(b: BinTx) -> Transaction {
+    fn tx_from(b: BinTx) -> Result<Transaction> {
         let action = match b.action {
             BinAction::Transfer => TxAction::Transfer,
             BinAction::TokenCreate { symbol, name, decimals, supply, mintable } => TxAction::TokenCreate { symbol, name, decimals, supply, mintable },
@@ -75,9 +78,16 @@ mod bin {
             BinAction::HtlcLock { asset, amount, hashlock, timelock } => TxAction::HtlcLock { asset, amount, hashlock, timelock },
             BinAction::HtlcClaim { id, preimage } => TxAction::HtlcClaim { id, preimage },
             BinAction::HtlcRefund { id } => TxAction::HtlcRefund { id },
+            BinAction::Json(j) => {
+                let a: TxAction = serde_json::from_str(&j).map_err(serr)?;
+                if !a.is_ext() {
+                    return Err(RJError::StorageError("JSON action must be a testnet-3 action".into()));
+                }
+                a
+            }
         };
-        Transaction { chain_id: b.chain_id, from: b.from, to: b.to, amount: b.amount, fee: b.fee, nonce: b.nonce, timestamp: b.timestamp,
-            signature: b.signature, public_key: b.public_key, action }
+        Ok(Transaction { chain_id: b.chain_id, from: b.from, to: b.to, amount: b.amount, fee: b.fee, nonce: b.nonce, timestamp: b.timestamp,
+            signature: b.signature, public_key: b.public_key, action })
     }
 
     pub fn encode(b: &Block) -> Result<Vec<u8>> {
@@ -100,11 +110,48 @@ mod bin {
         let bb: BinBlock = bincode::deserialize(data).map_err(serr)?;
         Ok(Block {
             height: bb.height, timestamp: bb.timestamp, previous_hash: bb.previous_hash, transactions_root: bb.transactions_root, records_root: bb.records_root,
-            transactions: bb.transactions.into_iter().map(tx_from).collect(),
+            transactions: bb.transactions.into_iter().map(tx_from).collect::<Result<Vec<_>>>()?,
             records: bb.records.into_iter().map(|r| Record { kind: r.kind, payload: r.payload, timestamp: r.timestamp, public_key: r.public_key, signature: r.signature }).collect(),
             genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature,
         })
     }
+}
+
+/// Wire format for blocks between nodes (same as blocks.bin): [u32 length LE][bincode] per block
+pub fn encode_blocks(blocks: &[Block]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for b in blocks {
+        out.extend(bin::encode(b)?);
+    }
+    Ok(out)
+}
+/// Reverse of encode_blocks; at most `max` blocks, every frame must be complete
+pub fn decode_blocks(mut data: &[u8], max: usize) -> Result<Vec<Block>> {
+    let mut v = Vec::new();
+    while !data.is_empty() {
+        if v.len() >= max {
+            return Err(RJError::StorageError(format!("more than {} blocks", max)));
+        }
+        if data.len() < 4 {
+            return Err(RJError::StorageError("truncated block frame".into()));
+        }
+        let n = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        if data.len() < 4 + n {
+            return Err(RJError::StorageError("truncated block frame".into()));
+        }
+        v.push(bin::decode(&data[4..4 + n])?);
+        data = &data[4 + n..];
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
+pub fn encode_for_test(b: &Block) -> Result<Vec<u8>> {
+    bin::encode(b)
+}
+#[cfg(test)]
+pub fn decode_for_test(d: &[u8]) -> Result<Block> {
+    bin::decode(d)
 }
 
 fn serr<E: std::fmt::Display>(e: E) -> RJError {
@@ -135,6 +182,16 @@ impl Store {
     fn p(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
+    /// Writes a small file atomically (temp file + fsync + rename)
+    pub fn write_small(&self, name: &str, data: &str) -> Result<()> {
+        let tmp = self.p(&format!("{}.tmp", name));
+        {
+            let mut f = File::create(&tmp).map_err(serr)?;
+            f.write_all(data.as_bytes()).map_err(serr)?;
+            f.sync_all().map_err(serr)?;
+        }
+        fs::rename(&tmp, self.p(name)).map_err(serr)
+    }
     pub fn is_initialized(&self) -> bool {
         self.p("genesis.json").exists()
     }
@@ -151,6 +208,32 @@ impl Store {
         g.sync_all().map_err(serr)?;
         File::create(self.p(BIN)).map_err(serr)?;
         Ok(())
+    }
+
+    /// Only the node key (validator key ceremony: the key never leaves this machine, only the
+    /// public key is shared for the genesis)
+    pub fn init_key(&self, key: &KeyPair) -> Result<()> {
+        if self.p("node_key.json").exists() || self.is_initialized() {
+            return Err(RJError::StorageError(format!("{} already has a key", self.dir.display())));
+        }
+        fs::create_dir_all(&self.dir).map_err(serr)?;
+        write_private(&self.p("node_key.json"), &serde_json::to_string_pretty(key).map_err(serr)?)
+    }
+
+    /// Genesis for a folder that already holds its key (from init_key)
+    pub fn init_genesis(&self, genesis: &GenesisConfig) -> Result<()> {
+        if self.is_initialized() {
+            return Err(RJError::StorageError(format!("{} already initialized", self.dir.display())));
+        }
+        let mut g = File::create(self.p("genesis.json")).map_err(serr)?;
+        g.write_all(serde_json::to_string_pretty(genesis).map_err(serr)?.as_bytes()).map_err(serr)?;
+        g.sync_all().map_err(serr)?;
+        File::create(self.p(BIN)).map_err(serr)?;
+        Ok(())
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.p("node_key.json").exists()
     }
 
     pub fn load_genesis(&self) -> Result<GenesisConfig> {
@@ -281,7 +364,7 @@ mod tests {
         let dir = tmpdir("persist");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.init(&cfg, &key).is_err(), "must not overwrite");
@@ -319,7 +402,7 @@ mod tests {
         let key = KeyPair::generate();
         let me = public_key_to_address(&key.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 0, chain_id: "t".into(), timestamp: 1,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 0, staking: None, chain_id: "t".into(), timestamp: 1,
             authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![],
             allocations: vec![crate::blockchain::Allocation { address: me, amount: 1_000_000 }], message: String::new() };
         let mut chain = Blockchain::from_genesis(cfg.clone()).unwrap();
@@ -370,7 +453,7 @@ mod tests {
         let dir = tmpdir("perm");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.load_key().is_ok());

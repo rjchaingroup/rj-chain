@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RJ Chain Control Center</title>
+<style>
+:root {
+  --bg: #0b0f17; --panel: #121826; --panel2: #182033; --line: #243049; --text: #e6ebf5; --dim: #8b97ad;
+  --cyan: #38d6f5; --green: #34d399; --orange: #fbbf24; --red: #f87171; --violet: #a78bfa;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+header b { font-size: 16px; letter-spacing: .3px; }
+header .pill { margin-left: auto; }
+nav { display: flex; gap: 4px; flex-wrap: wrap; }
+nav button { background: none; border: 0; color: var(--dim); padding: 7px 12px; border-radius: 8px; cursor: pointer; font: inherit; }
+nav button.on { background: var(--panel2); color: var(--text); }
+main { padding: 20px; max-width: 1280px; margin: 0 auto; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.card h3 { margin: 0 0 10px; font-size: 13px; color: var(--dim); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+.big { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.sub { color: var(--dim); font-size: 12px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--dim); font-weight: 600; font-size: 12px; }
+.tbl { overflow-x: auto; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; word-break: break-all; }
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); }
+.ok { color: var(--green); } .warn { color: var(--orange); } .crit { color: var(--red); } .info { color: var(--cyan); }
+.pill.ok { background: rgba(52,211,153,.12); } .pill.warn { background: rgba(251,191,36,.12); } .pill.crit { background: rgba(248,113,113,.14); } .pill.info { background: rgba(56,214,245,.12); }
+.agent { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.find { margin: 6px 0 0; padding-left: 0; list-style: none; }
+.find li { padding: 4px 0; border-top: 1px dashed var(--line); font-size: 13px; }
+input, select, textarea, button.btn { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+textarea { width: 100%; min-height: 70px; }
+button.btn { cursor: pointer; background: #1f3a55; border-color: #2e5778; }
+button.btn.ghost { background: none; }
+button.btn.sm { padding: 3px 9px; font-size: 12px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.row > * { flex: 1 1 160px; }
+.row > button { flex: 0 0 auto; }
+#login { max-width: 360px; margin: 12vh auto; }
+#login input { width: 100%; margin: 10px 0; }
+.err { color: var(--red); min-height: 18px; }
+.hidden { display: none !important; }
+.bar { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--cyan); }
+.muted { opacity: .55; }
+@media (max-width: 640px) { main { padding: 12px; } header { padding: 10px 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <b>⛓ RJ Chain Control Center</b>
+  <nav id="nav" class="hidden"></nav>
+  <span id="status" class="pill">…</span>
+</header>
+<main>
+  <section id="login" class="card hidden">
+    <h3>Sign in</h3>
+    <p class="sub">Monitoring agents and operator CRM. Password is set with RJ_WATCH_PASSWORD on the server.</p>
+    <input id="pw" type="password" placeholder="Password" autocomplete="current-password">
+    <button class="btn" id="go">Sign in</button>
+    <div class="err" id="lerr"></div>
+  </section>
+  <section id="app" class="hidden"></section>
+</main>
+<script>
+(function () {
+  'use strict';
+  // Everything shown here comes from the chain (token names, notes, addresses) and is untrusted:
+  // it is only ever inserted as text (textContent), never as HTML.
+  var S = null, tab = 'overview', timer = null, editing = null;
+  var TABS = [['overview', 'Overview'], ['alerts', 'Alerts'], ['validators', 'Validators'], ['nodes', 'Nodes'], ['assets', 'Tokens & Pools'], ['crm', 'CRM'], ['settings', 'Settings']];
+  var KINDS = ['validator', 'exchange', 'bridge', 'team', 'partner', 'user', 'watch'];
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === 'text') e.textContent = attrs[k];
+      else if (k === 'cls') e.className = attrs[k];
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), attrs[k]);
+      else e.setAttribute(k, attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function card(title, kids, cls) { return el('div', { cls: 'card ' + (cls || '') }, [el('h3', { text: title })].concat(kids)); }
+  function sevCls(s) { return s === 'critical' ? 'crit' : s === 'warn' ? 'warn' : 'info'; }
+  function pill(text, cls) { return el('span', { cls: 'pill ' + (cls || ''), text: text }); }
+  function ago(t) { if (!t) return '–'; var d = Math.max(0, Math.round(Date.now() / 1000 - t)); return d < 60 ? d + ' s ago' : d < 3600 ? Math.round(d / 60) + ' min ago' : d < 86400 ? Math.round(d / 3600) + ' h ago' : Math.round(d / 86400) + ' d ago'; }
+  function when(t) { return t ? new Date(t * 1000).toLocaleString() : '–'; }
+  function short(a) { a = String(a || '').replace(/^RJ/, ''); return a.length > 16 ? 'RJ' + a.slice(0, 8) + '…' + a.slice(-6) : 'RJ' + a; }
+  function units(v, dec) {
+    v = String(v || '0'); dec = dec || 0;
+    if (!/^[0-9]+$/.test(v)) return v;
+    if (dec === 0) return Number(v).toLocaleString();
+    while (v.length <= dec) v = '0' + v;
+    var i = v.slice(0, -dec), f = v.slice(-dec).replace(/0+$/, '');
+    return Number(i).toLocaleString() + (f ? '.' + f.slice(0, 4) : '');
+  }
+  function table(head, rows) {
+    return el('div', { cls: 'tbl' }, [el('table', null, [
+      el('thead', null, [el('tr', null, head.map(function (h) { return el('th', { text: h }); }))]),
+      el('tbody', null, rows.length ? rows : [el('tr', null, [el('td', { colspan: head.length, cls: 'sub', text: 'Nothing here yet.' })])])
+    ])]);
+  }
+  function tr(cells) { return el('tr', null, cells.map(function (c) { return c instanceof Node ? el('td', null, [c]) : el('td', { text: c == null ? '–' : String(c) }); })); }
+
+  function api(path, body) {
+    var opt = body === undefined ? { credentials: 'same-origin' } : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-rjw': '1' }, body: JSON.stringify(body) };
+    return fetch(path, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; throw e; } return j; });
+    });
+  }
+
+  function showLogin() { $('login').classList.remove('hidden'); $('app').classList.add('hidden'); $('nav').classList.add('hidden'); $('status').textContent = 'locked'; $('pw').focus(); }
+  $('go').onclick = function () {
+    $('lerr').textContent = '';
+    api('/api/login', { password: $('pw').value }).then(function () { $('pw').value = ''; load(); }).catch(function (e) { $('lerr').textContent = e.message; });
+  };
+  $('pw').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('go').click(); });
+
+  function load() {
+    clearTimeout(timer);
+    api('/api/state').then(function (s) {
+      S = s;
+      $('login').classList.add('hidden'); $('app').classList.remove('hidden'); $('nav').classList.remove('hidden');
+      var open = s.openAlerts, crit = s.alerts.some(function (a) { return !a.closed && a.sev === 'critical'; });
+      var st = $('status'); st.className = 'pill ' + (crit ? 'crit' : open ? 'warn' : 'ok'); st.textContent = crit ? 'CRITICAL' : open ? open + ' open alert' + (open > 1 ? 's' : '') : 'all good';
+      nav(); render();
+      timer = setTimeout(load, 5000);
+    }).catch(function (e) { if (e.status === 401) showLogin(); else { $('status').textContent = 'offline'; timer = setTimeout(load, 5000); } });
+  }
+
+  function nav() {
+    var n = $('nav'); n.textContent = '';
+    TABS.forEach(function (t) {
+      var label = t[1] + (t[0] === 'alerts' && S.openAlerts ? ' (' + S.openAlerts + ')' : '');
+      n.appendChild(el('button', { cls: tab === t[0] ? 'on' : '', text: label, onclick: function () { tab = t[0]; editing = null; nav(); render(); } }));
+    });
+    n.appendChild(el('button', { text: 'Sign out', onclick: function () { api('/api/logout', {}).then(showLogin); } }));
+  }
+
+  function render() {
+    // keep typing in the CRM form: do not re-render it while it is being edited
+    if (tab === 'crm' && editing && document.activeElement && $('app').contains(document.activeElement)) return;
+    var a = $('app'); a.textContent = '';
+    ({ overview: overview, alerts: alerts, validators: validators, nodes: nodes, assets: assets, crm: crm, settings: settings })[tab](a);
+  }
+
+  function overview(a) {
+    var c = S.chain || {}, up = S.nodes.filter(function (n) { return n.ok; }).length;
+    a.appendChild(el('div', { cls: 'grid' }, [
+      card('Height', [el('div', { cls: 'big', text: c.height != null ? Number(c.height).toLocaleString() : '–' }), el('div', { cls: 'sub', text: (c.chainId || '') + ' · ' + (c.consensus || '') })]),
+      card('Final', [el('div', { cls: 'big', text: c.finalizedHeight != null ? Number(c.finalizedHeight).toLocaleString() : '–' }), el('div', { cls: 'sub', text: c.height != null ? (c.height - c.finalizedHeight) + ' block(s) waiting' : '' })]),
+      card('Nodes', [el('div', { cls: 'big ' + (up === S.nodes.length ? 'ok' : 'warn'), text: up + ' / ' + S.nodes.length }), el('div', { cls: 'sub', text: 'answering' })]),
+      card('Validators', [el('div', { cls: 'big', text: String(((S.validators || {}).validators || []).length) }), el('div', { cls: 'sub', text: (S.validators && S.validators.staking) ? 'proof of stake' : 'proof of authority' })]),
+      card('Supply', [el('div', { cls: 'big', text: units(c.totalSupply, c.decimals || 8) }), el('div', { cls: 'sub', text: 'RJC · ' + (c.tokens || 0) + ' tokens · ' + (c.pools || 0) + ' pools' })]),
+      card('Agents', [el('div', { cls: 'big', text: String(S.rounds) }), el('div', { cls: 'sub', text: 'rounds · every ' + S.interval + ' s' })])
+    ]));
+    var g = el('div', { cls: 'grid', style: 'margin-top:14px' });
+    S.agents.forEach(function (ag) {
+      var worst = ag.findings.reduce(function (m, f) { return f.sev === 'critical' ? 'critical' : (f.sev === 'warn' && m !== 'critical') ? 'warn' : m; }, 'ok');
+      var cls = worst === 'ok' ? 'ok' : sevCls(worst);
+      g.appendChild(card(ag.name + ' agent', [
+        el('div', { cls: 'agent' }, [pill(worst === 'ok' ? 'OK' : worst.toUpperCase(), cls), el('span', { cls: 'sub', text: ago(ag.lastRun) })]),
+        el('ul', { cls: 'find' }, ag.findings.length ? ag.findings.map(function (f) { return el('li', null, [el('span', { cls: sevCls(f.sev), text: '● ' }), f.msg]); }) : [el('li', { cls: 'sub', text: 'No findings.' })])
+      ]));
+    });
+    a.appendChild(g);
+  }
+
+  function alerts(a) {
+    var rows = S.alerts.map(function (x) {
+      return el('tr', { cls: x.closed ? 'muted' : '' }, [
+        el('td', null, [pill(x.sev.toUpperCase(), sevCls(x.sev))]),
+        el('td', { text: x.agent }), el('td', { text: x.msg }),
+        el('td', { text: when(x.opened) }), el('td', { text: x.closed ? 'resolved ' + ago(x.closed) : 'open' }),
+        el('td', null, [x.acked || x.closed ? el('span', { cls: 'sub', text: x.acked ? 'acknowledged' : '' }) : el('button', { cls: 'btn sm', text: 'Acknowledge', onclick: function () { api('/api/ack', { id: x.id }).then(load); } })])
+      ]);
+    });
+    a.appendChild(card('Alerts (newest first)', [table(['Severity', 'Agent', 'Message', 'Opened', 'State', ''], rows)]));
+  }
+
+  function label(addr) {
+    var hex = String(addr || '').replace(/^RJ/, '').toLowerCase();
+    var c = S.crm.find(function (x) { return x.address.replace(/^RJ/, '').toLowerCase() === hex; });
+    return c ? c.label : '';
+  }
+
+  function validators(a) {
+    var v = S.validators || {}, list = v.validators || [];
+    a.appendChild(card('Active validator set', [table(['Validator', 'Operator (CRM)', 'Weight', 'Share', 'Last block'], list.map(function (x) {
+      var bar = el('div', { cls: 'bar' }, [el('i', { style: 'width:' + Math.min(100, x.sharePct).toFixed(1) + '%' })]);
+      return tr([el('span', { cls: 'mono', text: short(x.address) }), label(x.address) || '–', units(x.weight, 8), el('div', null, [document.createTextNode(x.sharePct.toFixed(1) + ' %'), bar]), x.lastBlock == null ? 'none yet' : '#' + x.lastBlock]);
+    }))]));
+    if (v.staking) {
+      var st = v.staking;
+      a.appendChild(el('div', { style: 'height:14px' }));
+      a.appendChild(card('Staking rules', [el('div', { cls: 'sub', text: 'min stake ' + units(st.minStake, 8) + ' RJC · max ' + st.maxValidators + ' validators · era ' + st.eraBlocks + ' blocks · unbonding ' + Math.round(st.unbondingSecs / 3600) + ' h · slash ' + st.slashPct + ' % (reporter ' + st.reporterPct + ' %) · block reward ' + units(st.blockReward, 8) })]));
+      a.appendChild(el('div', { style: 'height:14px' }));
+      a.appendChild(card('Stakes', [table(['Address', 'Operator', 'Bonded', 'Unbonding', 'Status'], (v.stakes || []).map(function (s) {
+        var unb = (s.unbonding || []).reduce(function (m, u) { return m + BigInt(u[0]); }, 0n);
+        var status = s.jailed ? pill('slashed', 'crit') : s.inactive ? pill('inactive', 'warn') : pill('active', 'ok');
+        return tr([el('span', { cls: 'mono', text: short(s.address) }), label(s.address) || '–', units(s.bonded, 8), units(unb.toString(), 8), status]);
+      }))]));
+    }
+  }
+
+  function nodes(a) {
+    a.appendChild(card('Nodes', [table(['Node', 'State', 'Height', 'Final', 'Head', 'Version', 'Latency', 'Mempool', 'Peers'], S.nodes.map(function (n) {
+      return tr([el('div', null, [el('b', { text: n.name }), el('div', { cls: 'sub mono', text: n.url })]),
+        n.ok ? pill('up', 'ok') : el('div', null, [pill('down', 'crit'), el('div', { cls: 'sub', text: (n.error || '') + (n.last_ok ? ' · last seen ' + ago(n.last_ok) : '') })]),
+        n.ok ? n.height : '–', n.ok ? n.finalized : '–', n.ok ? el('span', { cls: 'mono', text: n.head.slice(0, 16) + '…' }) : '–', n.version || '–', n.ok ? n.latency_ms + ' ms' : '–', n.ok ? n.mempool : '–', n.ok ? n.peers : '–']);
+    }))]));
+  }
+
+  function assets(a) {
+    var toks = (S.tokens || {}).tokens || [], pools = (S.pools || {}).pools || [];
+    a.appendChild(card('Tokens', [table(['Symbol', 'Name', 'Supply', 'Holders', 'Owner', 'Type'], toks.map(function (t) {
+      return tr([el('b', { text: t.symbol }), t.name, units(t.supply, t.decimals), t.holders, el('span', { cls: 'mono', text: (label(t.owner) ? label(t.owner) + ' · ' : '') + short(t.owner) }), t.mintable ? pill('mintable', 'warn') : pill('fixed', 'ok')]);
+    }))]));
+    a.appendChild(el('div', { style: 'height:14px' }));
+    a.appendChild(card('DEX pools', [table(['Pool', 'RJC', 'Token', 'Price (RJC per token)', 'Created'], pools.map(function (p) {
+      var price = Number(p.rjc) / 1e8 / (Number(p.token) / Math.pow(10, p.tokenDecimals || 0));
+      return tr(['RJC / ' + p.symbol, units(p.rjc, 8), units(p.token, p.tokenDecimals), isFinite(price) ? price.toPrecision(6) : '–', '#' + p.createdHeight]);
+    }))]));
+  }
+
+  function crm(a) {
+    var f = editing || { id: null, address: '', label: '', kind: 'validator', tags: [], notes: '' };
+    var addr = el('input', { placeholder: 'RJ… address', value: f.address }), lab = el('input', { placeholder: 'Label, e.g. Validator Frankfurt / Exchange X', value: f.label });
+    var kind = el('select', null, KINDS.map(function (k) { var o = el('option', { value: k, text: k }); if (k === f.kind) o.selected = true; return o; }));
+    var tags = el('input', { placeholder: 'tags, comma separated', value: (f.tags || []).join(', ') });
+    var notes = el('textarea', { placeholder: 'Notes: contact person, server, agreements, incidents …' }); notes.value = f.notes || '';
+    var msg = el('div', { cls: 'err' });
+    [addr, lab, tags, notes].forEach(function (x) { x.addEventListener('input', function () { editing = { id: f.id, address: addr.value, label: lab.value, kind: kind.value, tags: tags.value.split(',').map(function (t) { return t.trim(); }).filter(Boolean), notes: notes.value }; }); });
+    function save() {
+      api('/api/contact', { id: f.id, address: addr.value.trim(), label: lab.value, kind: kind.value, tags: tags.value.split(',').map(function (t) { return t.trim(); }).filter(Boolean), notes: notes.value })
+        .then(function () { editing = null; load(); }).catch(function (e) { msg.textContent = e.message; });
+    }
+    a.appendChild(card(f.id ? 'Edit contact' : 'New contact', [
+      el('div', { cls: 'row' }, [addr, lab, kind]), el('div', { cls: 'row' }, [tags]), notes,
+      el('div', { cls: 'row', style: 'margin-top:8px' }, [el('button', { cls: 'btn', text: 'Save', onclick: save }), f.id ? el('button', { cls: 'btn ghost', text: 'Cancel', onclick: function () { editing = null; render(); } }) : null]), msg
+    ]));
+    a.appendChild(el('div', { style: 'height:14px' }));
+    var detail = el('div');
+    a.appendChild(card('Contacts (' + S.crm.length + ')', [table(['Label', 'Kind', 'Address', 'Tags', 'Notes', 'Updated', ''], S.crm.slice().sort(function (x, y) { return y.updated - x.updated; }).map(function (c) {
+      return tr([el('b', { text: c.label }), pill(c.kind, c.kind === 'bridge' ? 'warn' : 'info'), el('span', { cls: 'mono', text: short(c.address) }), (c.tags || []).join(', ') || '–', (c.notes || '').slice(0, 120) || '–', ago(c.updated),
+        el('div', null, [
+          el('button', { cls: 'btn sm', text: 'Balance', onclick: function () { detail.textContent = 'loading…'; api('/api/lookup', { address: c.address }).then(function (d) { detail.textContent = ''; detail.appendChild(card(c.label + ' – on chain', [el('div', { cls: 'sub', text: 'Balance ' + units(d.balance, 8) + ' RJC · nonce ' + d.nonce + ((d.tokens || []).length ? ' · ' + d.tokens.map(function (t) { return units(t.balance, t.decimals) + ' ' + t.symbol; }).join(', ') : '') + (d.stake ? ' · staked ' + units(d.stake.bonded, 8) : '') + (d.multisig ? ' · multisig ' + d.multisig.threshold + ' of ' + d.multisig.owners.length : '') })])); }).catch(function (e) { detail.textContent = e.message; }); } }), ' ',
+          el('button', { cls: 'btn sm ghost', text: 'Edit', onclick: function () { editing = JSON.parse(JSON.stringify(c)); render(); window.scrollTo(0, 0); } }), ' ',
+          el('button', { cls: 'btn sm ghost', text: 'Delete', onclick: function () { if (confirm('Delete ' + c.label + '?')) api('/api/contact', { id: c.id, delete: true }).then(load); } })
+        ])]);
+    }))]));
+    a.appendChild(detail);
+  }
+
+  function settings(a) {
+    var res = el('div', { cls: 'sub' });
+    a.appendChild(card('Notifications', [
+      el('p', { text: 'Webhook: ' + (S.notify.webhook ? 'configured' : 'not set (RJ_WATCH_WEBHOOK)') + ' · Telegram: ' + (S.notify.telegram ? 'configured' : 'not set (RJ_WATCH_TELEGRAM_TOKEN + RJ_WATCH_TELEGRAM_CHAT)') }),
+      el('p', { text: 'Automatic slashing proofs: ' + (S.autoSlash ? 'on (--reporter-wallet)' : 'off') }),
+      el('button', { cls: 'btn', text: 'Send test message', onclick: function () { api('/api/test-alert', {}).then(function () { res.textContent = 'sent'; }).catch(function (e) { res.textContent = e.message; }); } }), res
+    ]));
+    a.appendChild(el('div', { style: 'height:14px' }));
+    a.appendChild(card('What the agents check', [el('ul', null, [
+      'node – every node answers, is not behind, versions',
+      'consensus – forks, conflicting final blocks (critical), finality stalls, genesis mismatch',
+      'validators – at least 4 validators, no validator above 1/3 (or 2/3) of the weight, idle/inactive/slashed validators',
+      'supply – RJC supply changes, fixed-supply tokens that grow, tokens imitating well-known names',
+      'security – slashing evidence (double votes), mempool floods, pool price jumps > 25 % per round'
+    ].map(function (t) { return el('li', { text: t }); }))]));
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>

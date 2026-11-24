@@ -41,6 +41,21 @@ struct GenesisArgs {
     /// Minimum fee for creating a token in RJC
     #[arg(long, default_value = "100")]
     token_create_fee: String,
+    /// Proof of stake: every validator starts with this stake in RJC (empty = proof of authority)
+    #[arg(long)]
+    pos_stake: Option<String>,
+    /// PoS: smallest stake that can become a validator (RJC)
+    #[arg(long, default_value = "10000")]
+    min_stake: String,
+    /// PoS: most validators at the same time
+    #[arg(long, default_value_t = 50)]
+    max_validators: u32,
+    /// PoS: unbonding period in seconds (default 7 days)
+    #[arg(long, default_value_t = 7 * 24 * 3600)]
+    unbonding_secs: i64,
+    /// PoS: blocks per era (the validator set changes only at era boundaries)
+    #[arg(long, default_value_t = 100)]
+    era_blocks: u64,
 }
 
 #[derive(Subcommand)]
@@ -87,6 +102,19 @@ enum Cmd {
         #[arg(long, default_value = "1000")]
         faucet_amount: String,
     },
+    /// Validator key ceremony, step 1 (on the validator's own machine): create the node key in
+    /// --data and write its public key to validator.pub – only that file is shared
+    Keygen,
+    /// Step 2 (coordinator): build genesis.json from the validators' public keys
+    Genesis {
+        /// validator.pub files (repeatable, order = validator order)
+        #[arg(long = "validator-pub", required = true)]
+        validator_pub: Vec<PathBuf>,
+        #[arg(long, default_value = "genesis.json")]
+        out: PathBuf,
+        #[command(flatten)]
+        g: GenesisArgs,
+    },
     /// Verify the whole stored chain
     Verify,
     /// Info about the data folder (node address, genesis hash)
@@ -122,6 +150,8 @@ fn main() {
         Cmd::Testnet { nodes, out, g } => testnet(nodes, out, g),
         Cmd::Join { genesis, expect_hash } => join(&Store::open(&cli.data), genesis, expect_hash),
         Cmd::Run { rpc, peer, advertise, faucet_wallet, faucet_amount } => run(Store::open(&cli.data), rpc, peer, advertise, faucet_wallet, faucet_amount),
+        Cmd::Keygen => keygen(&Store::open(&cli.data)),
+        Cmd::Genesis { validator_pub, out, g } => genesis_cmd(validator_pub, out, g),
         Cmd::Verify => verify(Store::open(&cli.data)),
         Cmd::Info => info(&Store::open(&cli.data)),
     };
@@ -149,8 +179,28 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
     let min_fee = parse_rjc(&g.min_fee).ok_or("invalid --min-fee")?;
     let token_create_fee = parse_rjc(&g.token_create_fee).ok_or("invalid --token-create-fee")?;
     if g.block_time == 0 {
-        return Err("--block-time muss mindestens 1 sein".into());
+        return Err("--block-time must be at least 1".into());
     }
+    let staking = match &g.pos_stake {
+        None => None,
+        Some(st) => {
+            let amount = parse_rjc(st).ok_or("invalid --pos-stake")?;
+            let min_stake = parse_rjc(&g.min_stake).ok_or("invalid --min-stake")?;
+            if amount < min_stake || g.max_validators == 0 || g.era_blocks == 0 || g.unbonding_secs < 0 {
+                return Err("PoS: stake below --min-stake or invalid parameters".into());
+            }
+            Some(rj_chain::blockchain::genesis::StakingConfig {
+                genesis_stakes: authorities.iter().map(|a| rj_chain::blockchain::genesis::GenesisStake { public_key: a.clone(), amount }).collect(),
+                min_stake,
+                max_validators: g.max_validators,
+                unbonding_secs: g.unbonding_secs,
+                era_blocks: g.era_blocks,
+                slash_pct: 50,
+                reporter_pct: 10,
+                block_reward: 0,
+            })
+        }
+    };
     Ok(GenesisConfig {
         decimals: 8,
         block_time: g.block_time,
@@ -162,6 +212,7 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
         record_writers,
         allocations,
         message: g.message.clone(),
+        staking,
     })
 }
 
@@ -216,6 +267,72 @@ fn testnet(nodes: usize, out: PathBuf, g: GenesisArgs) -> i32 {
     0
 }
 
+fn keygen(store: &Store) -> i32 {
+    let key = KeyPair::generate();
+    if let Err(e) = store.init_key(&key) {
+        eprintln!("❌ {}", e);
+        return 1;
+    }
+    let pubfile = store.dir().join("validator.pub");
+    if let Err(e) = std::fs::write(&pubfile, hex::encode(&key.public_key) + "\n") {
+        eprintln!("❌ {}: {}", pubfile.display(), e);
+        return 1;
+    }
+    println!("🔑 Validator key created in {} (node_key.json, private – back it up offline)", store.dir().display());
+    println!("   Address: {}", address_to_string(&public_key_to_address(&key.public_key)));
+    println!("   Send ONLY {} to the network coordinator.", pubfile.display());
+    0
+}
+
+fn genesis_cmd(pubs: Vec<PathBuf>, out: PathBuf, g: GenesisArgs) -> i32 {
+    let mut keys = Vec::new();
+    for p in &pubs {
+        let k = std::fs::read_to_string(p).ok().and_then(|s| hex::decode(s.trim()).ok());
+        match k {
+            Some(k) if k.len() == 1312 => {
+                if keys.iter().any(|x: &PubKey| x.0 == k) {
+                    eprintln!("❌ {}: same key twice", p.display());
+                    return 2;
+                }
+                keys.push(PubKey(k))
+            }
+            _ => {
+                eprintln!("❌ {}: not an ML-DSA-44 public key (1312 bytes hex)", p.display());
+                return 2;
+            }
+        }
+    }
+    let genesis = match genesis_from(&g, keys) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("❌ {}", e);
+            return 2;
+        }
+    };
+    let chain = match rj_chain::blockchain::Blockchain::from_genesis(genesis.clone()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("❌ Invalid genesis: {}", e);
+            return 2;
+        }
+    };
+    if out.exists() {
+        eprintln!("❌ {} exists – will not overwrite", out.display());
+        return 2;
+    }
+    let hash = chain.blocks[0].hash.to_hex();
+    if let Err(e) = std::fs::write(&out, serde_json::to_string_pretty(&genesis).unwrap_or_default())
+        .and_then(|_| std::fs::write(out.with_extension("hash"), format!("{}\n", hash)))
+    {
+        eprintln!("❌ {}: {}", out.display(), e);
+        return 1;
+    }
+    println!("✅ {} – {} validators, chain {}", out.display(), genesis.authorities.len(), genesis.chain_id);
+    println!("   Genesis hash: {}", hash);
+    println!("   Every validator: rj-chain --data <its folder> join --genesis {} --expect-hash {}", out.display(), hash);
+    0
+}
+
 fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
     let g: GenesisConfig = match std::fs::read_to_string(&genesis)
         .map_err(|e| e.to_string())
@@ -241,11 +358,16 @@ fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
             return 2;
         }
     }
-    // eigener Schlüssel nur zur Identifikation – steht nicht in der Validatorliste, erzeugt also keine Blöcke
-    let key = KeyPair::generate();
-    match store.init(&g, &key) {
-        Ok(()) => {
-            println!("✅ Observer node created in {} – network {}", store.dir().display(), g.chain_id);
+    // a folder with a key from `keygen` keeps it (validator); otherwise a fresh key only
+    // identifies this observer node – it is not in the validator list and produces no blocks
+    let res = if store.has_key() {
+        store.init_genesis(&g).and_then(|_| store.load_key()).map(|k| g.authorities.iter().any(|a| a.0 == k.public_key))
+    } else {
+        store.init(&g, &KeyPair::generate()).map(|_| false)
+    };
+    match res {
+        Ok(is_validator) => {
+            println!("✅ {} node created in {} – network {}", if is_validator { "Validator" } else { "Observer" }, store.dir().display(), g.chain_id);
             println!("   Genesis hash: {}", hash);
             println!("   Start: rj-chain --data {} run --peer <URL of a network node>", store.dir().display());
             0

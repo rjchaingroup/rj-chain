@@ -10,6 +10,16 @@ RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-q
 - Transfers with fees, signed data **records** (timestamped proofs)
 - **Hash time locks (HTLC)**: SHA-256 + time lock, Bitcoin-compatible – the base for atomic swaps (active on new networks; on `rj-testnet-2` after the next coordinated upgrade)
 - **Tokens**: anyone can create a token (symbol, name, decimals, supply, optionally mintable) and send, mint or burn it – fees are paid in RJC
+- **New in testnet-3** (branch `testnet-3`, not live yet):
+  - **Proof of Stake**: bond RJC (`stake`/`unstake`/`withdraw`), stake-weighted slots, finality needs > 2/3 of the stake, validator set changes every era, offline validators become inactive
+  - **Slashing**: anyone can submit proof of double votes or double blocks – 50 % of the stake is taken (10 % to the reporter, the rest burned); nodes never sign two blocks for one slot (`signed_slot.txt`)
+  - **Multisig wallets**: m-of-n owners, proposals with expiry, owner changes, unique references (bridge payouts)
+  - **DEX**: constant-product pools RJC/token with 0.3 % fee, slippage limit and deadline on every swap
+  - Token owner hand-over (e.g. to a multisig), transfers with a memo
+  - Binary block sync between nodes (`/bin/blocks`, JSON fallback for older nodes)
+  - **rj-watch**: monitoring agents + password-protected control center with alerts (webhook/Telegram) and an operator CRM
+  - Validator key ceremony: `keygen` → `genesis` → `join` (private keys never leave the validator's machine)
+  - TRON bridge prototype (wRJC TRC-20, guardian multisig) in `contracts/tron-bridge` – not deployed
 - Built-in RPC, block explorer and browser wallet (`http://127.0.0.1:8545`) – public explorer: **https://rjchain.pw**
 - Testnet faucet, append-only storage with crash repair, full chain verification
 
@@ -90,6 +100,12 @@ For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain
 | `rj-cli token-create USDT "Tether USD" 1000000 --decimals 6 [--mintable]` | create a token (fee: see `tokenCreateFee` in `getChainInfo`) |
 | `rj-cli token-send USDT RJ… 25.5` · `token-mint` · `token-burn` | move, mint (creator only) or burn tokens |
 | `rj-cli htlc-secret` · `htlc-lock RJ… 25 --hash H --expires 24h` · `htlc-claim ID SECRET` · `htlc-refund ID` · `htlc` | hash time locks for atomic swaps |
+| `rj-cli multisig-create RJa…,RJb…,RJc… 2` · `multisig-pay` · `multisig-approve ID` · `multisig` | multisig wallets (testnet-3) |
+| `rj-cli pools` · `pool-add USDT 1000 --tokens 2000` · `swap USDT 10` · `pool-remove USDT all` | DEX (testnet-3) |
+| `rj-cli validators` · `stake 10000` · `unstake 5000` · `withdraw` | proof of stake (testnet-3) |
+| `rj-chain --data DIR keygen` · `rj-chain genesis --validator-pub …` · `rj-chain --data DIR join --genesis … --expect-hash …` | start a network with validators on separate machines |
+| `RJ_WATCH_PASSWORD=… rj-watch --node seed=https://… --node local=http://127.0.0.1:8545` | monitoring agents + control center on http://127.0.0.1:8590 |
+| `scripts/local-testnet.sh start DIR` | local 4-validator PoS network for development |
 
 ### Keep secret
 `node_key.json` (in the data folder) and every `*wallet*.json` file contain private keys. File mode 600, back them up, never share or commit them.

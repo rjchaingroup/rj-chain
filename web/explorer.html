@@ -173,6 +173,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     <a href="#/" data-p="home">Explorer</a>
     <a href="#/faucet" data-p="faucet">Faucet</a>
     <a href="#/tokens" data-p="tokens">Tokens</a>
+    <a href="#/dex" data-p="dex">DEX</a>
+    <a href="#/network" data-p="network">Network</a>
     <a href="#/wallet" data-p="wallet">Wallet</a>
     <a href="#/about" data-p="about">About</a>
   </nav>
@@ -188,7 +190,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   </div>
   <div id="view"></div>
 </main>
-<footer>RJ CHAIN · PROOF OF AUTHORITY · ML-DSA-44 · SHA-512</footer>
+<footer>RJ CHAIN · BFT FINALITY · ML-DSA-44 · SHA-512</footer>
 
 <script src="/pq.js"></script>
 <script>
@@ -239,7 +241,12 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   var TOKDEC = {};   // symbol -> decimals (cache)
   function tokLink(sym) { return '<a href="#/token/' + esc(sym) + '"><b>' + esc(sym) + '</b></a>'; }
   var ACT = { token_create: 'Token created', token_transfer: 'Token sent', token_mint: 'Minted', token_burn: 'Burned',
-    htlc_lock: 'HTLC lock', htlc_claim: 'HTLC claimed', htlc_refund: 'HTLC refunded' };
+    htlc_lock: 'HTLC lock', htlc_claim: 'HTLC claimed', htlc_refund: 'HTLC refunded',
+    multisig_create: 'Multisig created', multisig_propose: 'Multisig proposal', multisig_approve: 'Multisig approval', multisig_cancel: 'Multisig cancel',
+    token_set_owner: 'Token owner changed', pool_add: 'Liquidity added', pool_remove: 'Liquidity removed', swap: 'Swap',
+    stake: 'Stake', unstake: 'Unstake', withdraw: 'Withdraw stake', transfer_memo: 'Transfer with memo', slash_votes: 'Slashing proof (votes)', slash_blocks: 'Slashing proof (blocks)' };
+  var EXT = /^(multisig_|token_set_owner|pool_|swap|stake|unstake|withdraw|slash_|transfer_memo)/;
+  function isExt(a) { return a && EXT.test(a.type); }
   function isHtlc(a) { return a && /^htlc_/.test(a.type); }
   function htlcLink(id) { return '<a class="hash" href="#/htlc/' + esc(id) + '" title="' + esc(id) + '">' + esc(short(id)) + '</a>'; }
   function assetAmt(asset, amount) { return asset === 'RJC' ? rjv(amount) + ' RJC' : tokv(amount, TOKDEC[asset] || 0) + ' ' + esc(asset); }
@@ -248,6 +255,13 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     if (!a) return rjv(t.amount) + ' RJC';
     if (a.type === 'htlc_lock') return assetAmt(a.asset, a.amount);
     if (isHtlc(a)) return '–';
+    if (isExt(a)) {
+      if (a.type === 'stake' || a.type === 'unstake') return rjv(a.amount) + ' RJC';
+      if (a.type === 'transfer_memo') return rjv(t.amount) + ' RJC';
+      if (a.type === 'pool_add') return rjv(a.rjc) + ' RJC + ' + esc(a.symbol);
+      if (a.type === 'swap') return a.sell_rjc ? rjv(a.amount_in) + ' RJC → ' + esc(a.symbol) : tokv(a.amount_in, TOKDEC[a.symbol] || 0) + ' ' + esc(a.symbol) + ' → RJC';
+      return '–';
+    }
     var d = TOKDEC[a.symbol] != null ? TOKDEC[a.symbol] : (a.decimals != null ? a.decimals : 0);
     var q = a.type === 'token_create' ? a.supply : a.amount;
     return tokv(q, d) + ' ' + esc(a.symbol);
@@ -543,6 +557,11 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
           (a.type === 'htlc_lock' ? '<dt>Locked</dt><dd><b>' + txAmount(t) + '</b></dd><dt>Hash (SHA-256)</dt><dd class="mono">' + esc(a.hashlock) + '</dd>' +
             '<dt>Expires</dt><dd>' + esc(new Date(a.timelock * 1000).toISOString().replace('T', ' ').slice(0, 16)) + ' UTC</dd>' : '') +
           (a.type === 'htlc_claim' ? '<dt>Secret</dt><dd class="mono">' + esc(a.preimage) + '</dd>' : '');
+      } else if (isExt(a)) {
+        extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd>' +
+          (a.symbol ? '<dt>Token</dt><dd>' + tokLink(a.symbol) + '</dd>' : '') +
+          '<dt>Amount</dt><dd><b>' + txAmount(t) + '</b></dd>' +
+          '<dt>Action</dt><dd><pre style="margin:0;white-space:pre-wrap">' + esc(JSON.stringify(a, null, 2)) + '</pre></dd>';
       } else if (a) {
         extra = '<dt>Type</dt><dd><span class="chip cyan">' + esc(ACT[a.type] || a.type) + '</span></dd><dt>Token</dt><dd>' + tokLink(a.symbol) + (a.name ? ' – ' + esc(a.name) : '') + '</dd>' +
           '<dt>' + (a.type === 'token_create' ? 'Initial supply' : 'Amount') + '</dt><dd><b>' + txAmount(t) + '</b></dd>' +
@@ -593,7 +612,9 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   function address(a) {
     loadTokDec().then(function () { return rpc('getAddressTxs', { address: a, limit: 100 }); }).then(function (d) {
       var toks = (d.tokens || []).map(function (t) { return '<tr><td>' + tokLink(t.symbol) + '</td><td class="dim">' + esc(t.name) + '</td><td class="num">' + tokv(t.balance, t.decimals) + '</td></tr>'; }).join('');
-      var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip violet">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
+      var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') +
+        (d.multisig ? '<span class="chip violet">Multisig ' + esc(d.multisig.threshold) + ' of ' + esc(d.multisig.owners.length) + '</span>' : '') +
+        (d.stake ? '<span class="chip ' + (d.stake.jailed ? 'orange">Slashed' : d.stake.inactive ? 'orange">Inactive staker' : 'green">Staked ' + rjv(d.stake.bonded) + ' RJC') + '</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip violet">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
         return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">pending</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
@@ -601,9 +622,87 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
       view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Address</h1>' + tags + '</div>' +
         '<section class="glass card"><div class="mono" style="margin-bottom:14px">' + esc(d.address) + '</div>' +
         '<div class="dock" style="grid-template-columns:repeat(3,1fr);padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00ffa3') + stat(fmt(d.nonce), 'Sent tx', '#00f0ff') + stat(fmt(d.transactions.length), 'Tx shown', '#a855f7') + '</div></section>' +
+        (d.multisig ? card('Multisig wallet', '👥', '<p class="dim">' + esc(d.multisig.threshold) + ' of these owners must approve every payment:</p><ul>' + d.multisig.owners.map(function (o) { return '<li>' + aLink('RJ' + o) + '</li>'; }).join('') + '</ul>') : '') +
+        ((d.poolShares || []).length ? card('Pool shares', '💧', '<ul>' + d.poolShares.map(function (x) { return '<li>RJC / ' + tokLink(x.symbol) + ': ' + fmt(x.shares) + ' shares</li>'; }).join('') + '</ul>') : '') +
         (toks ? card('Tokens', '◈', '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Name</th><th class="num">Balance</th></tr></thead><tbody>' + toks + '</tbody></table></div>') : '') +
         card('Transactions', '⇄', rows ? '<div class="tbl-wrap"><table><thead><tr><th>Block</th><th>Time</th><th>Counterparty</th><th class="num">Amount</th><th>Tx</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">No transactions yet.' + (units(d.balance) > 0n ? '' : ' Get test RJC from the <a href="#/faucet/' + esc(d.address) + '">faucet</a>.') + '</p>');
       if (d.transactions.some(function (t) { return t.blockHeight == null; })) timer = setTimeout(function () { route(); }, 3000);
+    }).catch(fail);
+  }
+
+  // ---------- Network status ----------
+  function network() {
+    Promise.all([rpc('getChainInfo'), rpc('getValidators').catch(function () { return null; })]).then(function (r) {
+      var c = r[0], v = r[1], f = c.finality || {}, lag = c.height - c.finalizedHeight;
+      var vals = (v && v.validators) || [];
+      var health = lag <= 3 ? '<span class="chip green">healthy</span>' : '<span class="chip orange">' + fmt(lag) + ' blocks wait for finality</span>';
+      var vrows = vals.map(function (x) {
+        return '<tr><td>' + aLink(x.address) + '</td><td class="num">' + rjv(x.weight) + '</td><td class="num">' + esc(x.sharePct.toFixed(1)) + ' %</td><td>' + (x.lastBlock == null ? '<span class="dim">none yet</span>' : blkLink(x.lastBlock)) + '</td></tr>';
+      }).join('');
+      var st = v && v.staking, srows = ((v && v.stakes) || []).map(function (x) {
+        var unb = (x.unbonding || []).reduce(function (m, u) { return m + BigInt(u[0]); }, 0n);
+        return '<tr><td>' + aLink('RJ' + x.address) + '</td><td class="num">' + rjv(x.bonded) + '</td><td class="num">' + rjv(unb.toString()) + '</td><td>' + (x.jailed ? '<span class="chip orange">slashed</span>' : x.inactive ? '<span class="chip orange">inactive</span>' : '<span class="chip green">active</span>') + '</td></tr>';
+      }).join('');
+      var stakeForm = st ? (W ? '<div class="row" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><input class="inp" id="stAmt" placeholder="Amount in RJC" style="flex:1 1 160px">' +
+          '<button class="btn" id="stDo">Stake</button><button class="btn ghost" id="unDo">Unstake</button><button class="btn ghost" id="wdDo">Withdraw</button></div><p class="small dim" id="stMsg"></p>' :
+          '<p class="small dim">Unlock your <a href="#/wallet">browser wallet</a> to stake from here, or use <span class="mono">rj-cli stake</span>.</p>') : '';
+      view.innerHTML = '<div class="page-h"><h1>Network</h1>' + health + '<span class="chip cyan">' + esc(c.consensus) + '</span></div>' +
+        '<section class="glass card"><div class="dock" style="grid-template-columns:repeat(4,1fr);padding:0;margin:0">' +
+        stat(fmt(c.height), 'Height', '#00f0ff') + stat(fmt(c.finalizedHeight), 'Final', '#00ffa3') + stat(fmt(vals.length || (c.authorities || []).length), 'Validators', '#a855f7') + stat(esc(c.version), 'Node version', '#ff9f1c') + '</div></section>' +
+        card('Validator set', '⬡', vrows ? '<div class="tbl-wrap"><table><thead><tr><th>Validator</th><th class="num">Weight</th><th class="num">Share</th><th>Last block</th></tr></thead><tbody>' + vrows + '</tbody></table></div>' : '<p class="dim">This node does not report validator details.</p>') +
+        card('Finality', '✓', '<dl class="kv"><dt>Final block</dt><dd>' + blkLink(c.finalizedHeight) + '</dd><dt>Epoch</dt><dd>' + fmt(f.epoch) + ' (' + esc(f.epochSeconds) + ' s)</dd><dt>Quorum</dt><dd>' + (st ? 'more than 2/3 of the stake' : esc(f.quorum) + ' of ' + esc(f.validators) + ' validators') + '</dd><dt>Votes in pool</dt><dd>' + fmt(f.votesInPool) + '</dd><dt>Slashing evidence</dt><dd>' + (f.evidence ? '<span class="chip orange">' + fmt(f.evidence) + '</span>' : 'none') + '</dd></dl>') +
+        (st ? card('Staking', '🔒', '<dl class="kv"><dt>Minimum stake</dt><dd>' + rjc(st.minStake) + '</dd><dt>Max. validators</dt><dd>' + esc(st.maxValidators) + '</dd><dt>Era</dt><dd>' + esc(st.eraBlocks) + ' blocks</dd><dt>Unbonding</dt><dd>' + esc(Math.round(st.unbondingSecs / 3600)) + ' h</dd><dt>Slashing</dt><dd>' + esc(st.slashPct) + ' % (' + esc(st.reporterPct) + ' % to the reporter)</dd><dt>Block reward</dt><dd>' + rjc(st.blockReward) + '</dd></dl>' +
+          (srows ? '<div class="tbl-wrap"><table><thead><tr><th>Staker</th><th class="num">Bonded</th><th class="num">Unbonding</th><th>Status</th></tr></thead><tbody>' + srows + '</tbody></table></div>' : '') + stakeForm) : '');
+      if (st && W) {
+        var go = function (kind) {
+          var amt = parseRjc($('stAmt').value), m = $('stMsg');
+          if (kind !== 'withdraw' && (amt == null || amt <= 0n)) { m.textContent = 'Enter an amount.'; return; }
+          var action = kind === 'withdraw' ? { type: 'withdraw' } : { type: kind, amount: amt.toString() };
+          m.textContent = 'Signing…';
+          sendExt(c, action, BigInt(c.minFee || '0') > 10000n ? BigInt(c.minFee) : 10000n).then(function (res) { m.innerHTML = '✓ sent – ' + txLink(res.txHash); }).catch(function (e) { m.textContent = e.message || e; });
+        };
+        $('stDo').onclick = function () { go('stake'); }; $('unDo').onclick = function () { go('unstake'); }; $('wdDo').onclick = function () { go('withdraw'); };
+      }
+      timer = setTimeout(function () { if (view.dataset.p === 'network' && !(document.activeElement && document.activeElement.id === 'stAmt')) route(); }, 10000);
+    }).catch(fail);
+  }
+
+  // ---------- DEX ----------
+  function dex() {
+    Promise.all([loadTokDec(), rpc('getChainInfo'), rpc('getPools').catch(function () { return { pools: [] }; })]).then(function (r) {
+      var c = r[1], pools = r[2].pools || [];
+      var rows = pools.map(function (p) {
+        var price = Number(p.rjc) / 1e8 / (Number(p.token) / Math.pow(10, p.tokenDecimals || 0));
+        return '<tr><td>RJC / ' + tokLink(p.symbol) + '</td><td class="num">' + rjv(p.rjc) + '</td><td class="num">' + tokv(p.token, p.tokenDecimals) + '</td><td class="num">' + (isFinite(price) ? esc(price.toPrecision(6)) : '–') + '</td></tr>';
+      }).join('');
+      var opts = pools.map(function (p) { return '<option value="' + esc(p.symbol) + '">' + esc(p.symbol) + '</option>'; }).join('');
+      view.innerHTML = '<div class="page-h"><h1>DEX</h1><span class="chip cyan">constant product · 0.3 % fee</span></div>' +
+        card('Pools', '💧', rows ? '<div class="tbl-wrap"><table><thead><tr><th>Pool</th><th class="num">RJC</th><th class="num">Token</th><th class="num">RJC per token</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="dim">No pools yet' + (c.ext ? ' – create one with <span class="mono">rj-cli pool-add</span>.' : ' – this network does not have the DEX yet (rj-testnet-3).') + '</p>') +
+        (pools.length ? card('Swap', '🔄', '<div style="display:flex;gap:8px;flex-wrap:wrap"><select class="inp" id="dxSym" style="flex:0 1 140px">' + opts + '</select>' +
+          '<select class="inp" id="dxDir" style="flex:0 1 200px"><option value="1">pay RJC, get token</option><option value="0">pay token, get RJC</option></select>' +
+          '<input class="inp" id="dxAmt" placeholder="Amount you pay" style="flex:1 1 160px"></div>' +
+          '<p id="dxQ" class="dim" style="margin:10px 0">Enter an amount for a quote.</p>' +
+          (W ? '<button class="btn" id="dxGo" disabled>Swap (max. 1 % price move)</button>' : '<p class="small dim">Unlock your <a href="#/wallet">browser wallet</a> to swap, or use <span class="mono">rj-cli swap</span>.</p>') + '<p class="small dim" id="dxMsg"></p>') : '');
+      if (!pools.length) return;
+      var quote = null;
+      function q() {
+        var sym = $('dxSym').value, sell = $('dxDir').value === '1', dec = sell ? 8 : (TOKDEC[sym] || 0);
+        var amt = (dec === 8 ? parseRjc($('dxAmt').value) : parseTok($('dxAmt').value, dec));
+        quote = null; if ($('dxGo')) $('dxGo').disabled = true;
+        if (amt == null || amt <= 0n) { $('dxQ').textContent = 'Enter an amount for a quote.'; return; }
+        rpc('quoteSwap', { symbol: sym, amountIn: amt.toString(), sellRjc: sell }).then(function (j) {
+          var out = BigInt(j.quote.amountOut);
+          $('dxQ').textContent = out > 0n ? 'You get about ' + (sell ? tokv(out.toString(), TOKDEC[sym] || 0) + ' ' + sym : rjv(out.toString()) + ' RJC') : 'Pool too small for this amount.';
+          if (out > 0n) { quote = { sym: sym, sell: sell, amt: amt, min: out * 99n / 100n }; if ($('dxGo')) $('dxGo').disabled = false; }
+        }).catch(function (e) { $('dxQ').textContent = e.message || e; });
+      }
+      ['dxSym', 'dxDir', 'dxAmt'].forEach(function (id) { $(id).addEventListener('input', q); });
+      if ($('dxGo')) $('dxGo').onclick = function () {
+        if (!quote) return;
+        $('dxMsg').textContent = 'Signing…';
+        var action = { type: 'swap', symbol: quote.sym, sell_rjc: quote.sell, amount_in: quote.amt.toString(), min_out: (quote.min > 0n ? quote.min : 1n).toString(), deadline: Math.floor(Date.now() / 1000) + 300 };
+        sendExt(c, action, BigInt(c.minFee || '0') > 10000n ? BigInt(c.minFee) : 10000n).then(function (res) { $('dxMsg').innerHTML = '✓ sent – ' + txLink(res.txHash); }).catch(function (e) { $('dxMsg').textContent = e.message || e; });
+      };
     }).catch(fail);
   }
 
@@ -725,6 +824,28 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     str(a.type); str(a.symbol); str(create ? a.name : ''); u8(create ? a.decimals : 0); u64(create ? a.supply : a.amount); u8(create && a.mintable ? 1 : 0);
     var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
     return out;
+  }
+  // Actions since testnet-3: prefix RJ-EXT-v1 + fixed fields + the action as JSON (same field
+  // order as the node: "type" first, u64 amounts as strings) – Transaction::signable_data
+  function extSignable(t) {
+    var parts = [], n = 0;
+    function str(s) { var b = te.encode(s); u64(BigInt(b.length)); parts.push(b); n += b.length; }
+    function u64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function i64(v) { var b = new Uint8Array(8); new DataView(b.buffer).setBigInt64(0, BigInt(v), true); parts.push(b); n += 8; }
+    function raw(b) { parts.push(b); n += b.length; }
+    str('RJ-EXT-v1'); str(t.chain_id); raw(unhex(t.from)); raw(unhex(t.to)); u64(t.amount); u64(t.fee); u64(t.nonce); i64(t.timestamp);
+    str(t.action.type); str(JSON.stringify(t.action));
+    var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
+    return out;
+  }
+  function sendExt(ci, action, fee) {
+    return rpc('getNonce', { address: W.address }).then(function (nv) {
+      var me = W.address.slice(2).toLowerCase();
+      var t = { chain_id: ci.chainId, from: me, to: me, amount: '0', fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action };
+      var sig = RJPQ.sign(extSignable(t), W.sk);
+      t.signature = hex(sig); t.public_key = hex(W.pk);
+      return rpc('sendRawTransaction', { tx: t });
+    });
   }
   function sendToken(ci, to, action, fee) {
     return rpc('getNonce', { address: W.address }).then(function (nv) {
@@ -923,8 +1044,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         '<dt>Network</dt><dd>' + esc(i.chainId) + '</dd>' +
         '<dt>Coin</dt><dd>RJC · 8 decimals</dd>' +
         '<dt>Genesis hash</dt><dd class="mono">' + esc(i.genesisHash) + '</dd>' +
-        '<dt>Consensus</dt><dd>Proof of Authority – only approved validators produce blocks, taking turns every ' + i.blockTime + ' s</dd>' +
-        '<dt>Validators</dt><dd>' + i.authorities.map(function (a, k) { return '<span style="color:' + VCOL[k % VCOL.length] + '">V' + (k + 1) + '</span> ' + aLink(a); }).join('<br>') + '</dd>' +
+        '<dt>Consensus</dt><dd>' + (/stake/.test(i.consensus || '') ? 'Proof of Stake – validators are chosen by their bonded RJC, one slot every ' + i.blockTime + ' s, see <a href="#/network">Network</a>' : 'Proof of Authority – only approved validators produce blocks, taking turns every ' + i.blockTime + ' s') + '</dd>' +
+        '<dt>' + (/stake/.test(i.consensus || '') ? 'Genesis validators' : 'Validators') + '</dt><dd>' + i.authorities.map(function (a, k) { return '<span style="color:' + VCOL[k % VCOL.length] + '">V' + (k + 1) + '</span> ' + aLink(a); }).join('<br>') + '</dd>' +
         '<dt>Signatures</dt><dd>ML-DSA-44 (NIST standard FIPS 204, post-quantum)</dd>' +
         '<dt>Hash</dt><dd>SHA-512</dd>' +
         '<dt>Tokens</dt><dd>' + fmt(i.tokens || 0) + ' · creation fee ' + rjv(i.tokenCreateFee) + ' RJC</dd>' +
@@ -968,6 +1089,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     else if (p === 'token') token(arg);
     else if (p === 'htlc') htlc(arg);
     else if (p === 'about') about();
+    else if (p === 'network') network();
+    else if (p === 'dex') dex();
     else { view.dataset.p = 'home'; home(); }
     window.scrollTo(0, 0);
   }

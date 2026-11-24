@@ -55,6 +55,15 @@ pub struct Node {
     pub announced: Vec<String>,
     /// BFT finality (votes of the validators, final block)
     pub finality: Finality,
+    /// Slashing protection: newest slot this node signed a block for (kept on disk in
+    /// signed_slot.txt) – never sign two blocks for one slot, even after a fork switch or restart
+    signed_slot: i64,
+}
+
+fn load_signed_slot(store: &Store, chain: &Blockchain, me: &[u8]) -> i64 {
+    let own = chain.blocks.iter().rev().find(|b| b.producer == me).map_or(-1, |b| chain.genesis.slot(b.timestamp));
+    let file = std::fs::read_to_string(store.dir().join("signed_slot.txt")).ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(-1);
+    own.max(file)
 }
 
 pub const MAX_OUTBOX: usize = 2_000;
@@ -80,13 +89,14 @@ impl Node {
         if finality.finalized.height > chain.height() {
             eprintln!("⚠️  The final block {} is above the stored chain (height {}) – the missing blocks are fetched from peers", finality.finalized.height, chain.height());
         }
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality }, truncated))
+        let signed_slot = load_signed_slot(&store, &chain, &key.public_key);
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
         let finality = Finality::load(&chain, None).expect("in-memory finality");
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality }
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot: -1 }
     }
 
     pub fn public_key(&self) -> &[u8] {
@@ -255,11 +265,12 @@ impl Node {
         // Nur im eigenen Slot und höchstens ein Block pro Slot
         let now = chrono::Utc::now().timestamp();
         let g = &self.chain.genesis;
-        if g.producer_for(now).0 != self.key.public_key {
+        if self.chain.producer_for(self.chain.height() + 1, now) != self.key.public_key.as_slice() {
             return Ok(None);
         }
         let prev = self.chain.latest_block();
-        if prev.height > 0 && g.slot(now) <= g.slot(prev.timestamp) {
+        let slot = g.slot(now);
+        if (prev.height > 0 && slot <= g.slot(prev.timestamp)) || slot <= self.signed_slot {
             return Ok(None);
         }
         let producer_addr = public_key_to_address(&self.key.public_key);
@@ -280,6 +291,11 @@ impl Node {
         }
         // timestamp = the time the slot was checked (not "now" after the selection – that could
         // already fall into the next validator's slot)
+        // remember the slot on disk BEFORE signing (a crash after signing must not lead to a second block)
+        if let Some(store) = &self.store {
+            store.write_small("signed_slot.txt", &slot.to_string())?;
+        }
+        self.signed_slot = slot;
         let block = self.chain.build_block(&self.key, txs, records, now)?;
         if let Some(store) = &self.store {
             store.append_block(&block)?; // erst dauerhaft speichern, dann anwenden
@@ -434,7 +450,7 @@ mod tests {
         let alice_addr = public_key_to_address(&alice.public_key);
         let mallory_addr = public_key_to_address(&mallory.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 1000,
+            decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 1000, staking: None,
             chain_id: "t".into(), timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: alice_addr, amount: 1000 }],
@@ -471,7 +487,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None,
             chain_id: "t".into(),
             timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -528,7 +544,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None,
             chain_id: "f".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],

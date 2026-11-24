@@ -21,6 +21,37 @@ const INVALID_PARAMS: i32 = -32602;
 const NOT_FOUND: i32 = -32001;
 const REJECTED: i32 = -32002;
 
+fn validators_json(c: &crate::blockchain::Blockchain) -> Vec<Value> {
+    let set = c.validators();
+    let total = set.total().max(1);
+    // one pass over the newest blocks (this runs for every getChainInfo – peers call it each second)
+    let mut last: std::collections::HashMap<&[u8], u64> = std::collections::HashMap::new();
+    for b in c.blocks.iter().rev().take(5000) {
+        if last.len() == set.len() {
+            break;
+        }
+        last.entry(b.producer.as_slice()).or_insert(b.height);
+    }
+    set.members.iter().map(|(pk, w)| {
+        let a = public_key_to_address(&pk.0);
+        json!({ "address": address_to_string(&a), "weight": w.to_string(), "sharePct": (*w as f64) * 100.0 / total as f64,
+            "lastBlock": last.get(pk.0.as_slice()) })
+    }).collect()
+}
+
+fn stakes_sorted(c: &crate::blockchain::Blockchain) -> Vec<&crate::blockchain::ext::StakeInfo> {
+    let mut v: Vec<_> = c.x.stakes.values().collect();
+    v.sort_by(|a, b| b.bonded.cmp(&a.bonded).then(a.address.cmp(&b.address)));
+    v.truncate(200);
+    v
+}
+
+fn pool_json(c: &crate::blockchain::Blockchain, p: &crate::blockchain::ext::Pool) -> Value {
+    let dec = c.tokens.get(&p.symbol).map_or(0, |t| t.decimals);
+    json!({ "symbol": p.symbol, "rjc": p.rjc.to_string(), "token": p.token.to_string(), "shares": p.shares.to_string(),
+        "tokenDecimals": dec, "createdHeight": p.created_height, "feeBps": crate::blockchain::ext::DEX_FEE_BPS as u64 })
+}
+
 fn param<'a>(p: &'a Value, name: &str, pos: usize) -> Option<&'a Value> {
     p.get(name).or_else(|| p.get(pos))
 }
@@ -204,7 +235,11 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "records": c.record_index.len(),
                 "authorities": c.genesis.authorities.iter().map(|a| short(&a.0)).collect::<Vec<_>>(),
                 "mempool": { "transactions": n.mempool_txs.len(), "records": n.mempool_records.len() },
-                "consensus": "proof-of-authority + bft-finality",
+                "consensus": if c.genesis.staking.is_some() { "proof-of-stake + bft-finality" } else { "proof-of-authority + bft-finality" },
+                "ext": c.height() + 1 >= crate::blockchain::transaction::ext_activation(&c.genesis.chain_id),
+                "pools": c.x.pools.len(),
+                "multisigWallets": c.x.wallets.len(),
+                "validators": validators_json(c),
                 "finalizedHeight": n.finality.finalized.height,
                 "finality": finality_json(&n),
                 "signatureScheme": "ml-dsa-44",
@@ -232,6 +267,15 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             }
         }
         "getLatestBlock" => RpcResponse::success(id, block_summary(n.chain.latest_block())),
+        // the transactions of one block with their hashes (watchers, bridges, indexers)
+        "getBlockTxs" => {
+            let h = param(p, "height", 0).and_then(|v| v.as_u64());
+            match h.and_then(|h| n.chain.blocks.get(h as usize)) {
+                Some(b) => RpcResponse::success(id, json!({ "height": b.height, "hash": b.hash.to_hex(), "final": b.height <= n.finality.finalized.height,
+                    "transactions": b.transactions.iter().map(|t| tx_json(Some(b), t)).collect::<Vec<_>>() })),
+                None => RpcResponse::error(id, NOT_FOUND, "Block not found"),
+            }
+        }
         "getFinality" => {
             let mut v = finality_json(&n);
             v["certificate"] = serde_json::to_value(&n.finality.certificate).unwrap_or(Value::Null);
@@ -346,6 +390,9 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     "genesisAllocation": genesis_alloc.to_string(),
                     "isAuthority": n.chain.genesis.authorities.iter().any(|k| public_key_to_address(&k.0) == a),
                     "isFaucet": n.faucet.as_ref().map_or(false, |f| f.address() == a),
+                    "multisig": n.chain.x.wallets.get(&a),
+                    "stake": n.chain.x.stakes.get(&a),
+                    "poolShares": n.chain.x.lp.iter().filter(|((_, o), v)| *o == a && **v > 0).map(|((sym, _), v)| json!({ "symbol": sym, "shares": v.to_string() })).collect::<Vec<_>>(),
                     "tokens": n.chain.token_balances_of(&a).into_iter().map(|(s, amt)| {
                         let t = n.chain.tokens.get(&s);
                         json!({ "symbol": s, "balance": amt.to_string(), "decimals": t.map(|t| t.decimals).unwrap_or(0), "name": t.map(|t| t.name.clone()).unwrap_or_default() })
@@ -382,6 +429,57 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             RpcResponse::success(id, json!({ "tokens": v }))
         }
         "getPeers" => RpcResponse::success(id, json!({ "peers": n.peer_share })),
+        "getValidators" => RpcResponse::success(id, json!({
+            "validators": validators_json(&n.chain),
+            "sets": n.chain.vsets.iter().rev().take(10).map(|(h, s)| json!({ "fromHeight": h, "members": s.len(), "totalWeight": s.total().to_string() })).collect::<Vec<_>>(),
+            "staking": n.chain.genesis.staking.as_ref().map(|st| json!({ "minStake": st.min_stake.to_string(), "maxValidators": st.max_validators, "unbondingSecs": st.unbonding_secs, "eraBlocks": st.era_blocks, "slashPct": st.slash_pct, "reporterPct": st.reporter_pct, "blockReward": st.block_reward.to_string() })),
+            "stakes": stakes_sorted(&n.chain),
+            "evidence": n.finality.evidence.len(),
+        })),
+        "getMultisig" => match parse_address(param(p, "address", 0)) {
+            Some(a) => match n.chain.x.wallets.get(&a) {
+                Some(w) => {
+                    let mut props: Vec<_> = n.chain.x.proposals.values().filter(|p| p.wallet == a).collect();
+                    props.sort_by(|x, y| y.created_height.cmp(&x.created_height));
+                    RpcResponse::success(id, json!({
+                        "wallet": w, "balance": n.chain.get_balance(&a).to_string(),
+                        "tokens": n.chain.token_balances_of(&a).into_iter().map(|(s, v)| json!({ "symbol": s, "balance": v.to_string() })).collect::<Vec<_>>(),
+                        "proposals": props.into_iter().take(100).collect::<Vec<_>>(),
+                    }))
+                }
+                None => RpcResponse::error(id, NOT_FOUND, "Not a multisig wallet"),
+            },
+            None => RpcResponse::error(id, INVALID_PARAMS, "address missing or invalid"),
+        },
+        "getProposal" => {
+            let pid = param(p, "id", 0).and_then(|v| v.as_str()).and_then(crate::Hash::from_hex);
+            match pid.and_then(|h| n.chain.x.proposals.get(&h)) {
+                Some(pr) => RpcResponse::success(id, json!(pr)),
+                None => RpcResponse::error(id, NOT_FOUND, "Proposal not found"),
+            }
+        }
+        "getPools" => {
+            let mut v: Vec<_> = n.chain.x.pools.values().collect();
+            v.sort_by(|a, b| b.rjc.cmp(&a.rjc));
+            RpcResponse::success(id, json!({ "pools": v.into_iter().take(500).map(|p| pool_json(&n.chain, p)).collect::<Vec<_>>() }))
+        }
+        "getPool" | "quoteSwap" => {
+            let sym = param(p, "symbol", 0).and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
+            match n.chain.x.pools.get(&sym) {
+                Some(pool) => {
+                    let mut j = pool_json(&n.chain, pool);
+                    // quote: params amountIn (smallest units, string or number) + sellRjc
+                    if let Some(ain) = param(p, "amountIn", 1).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|x| x.to_string()))).and_then(|v| v.parse::<u64>().ok()) {
+                        let sell_rjc = param(p, "sellRjc", 2).and_then(|v| v.as_bool()).unwrap_or(true);
+                        let (ri, ro) = if sell_rjc { (pool.rjc, pool.token) } else { (pool.token, pool.rjc) };
+                        let out = crate::blockchain::ext::swap_out(ain, ri, ro);
+                        j["quote"] = json!({ "amountIn": ain.to_string(), "sellRjc": sell_rjc, "amountOut": out.to_string() });
+                    }
+                    RpcResponse::success(id, j)
+                }
+                None => RpcResponse::error(id, NOT_FOUND, "No pool for this token"),
+            }
+        }
         "announce" => {
             // a node tells us its public URL; the network task verifies it before using it
             match param(p, "url", 0).and_then(|v| v.as_str()).and_then(crate::network::discovery::normalize) {

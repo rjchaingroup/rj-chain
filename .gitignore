@@ -9,3 +9,7 @@ node_key.json
 .env
 /dist/
 /release-extra/
+/rj-watch-data/
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/

@@ -2,14 +2,18 @@
 //! Der Producer-Schlüssel ist Teil des Block-Hashes; die Signatur geht über diesen Hash.
 pub mod finality;
 
-use crate::blockchain::{Block, GenesisConfig};
+use crate::blockchain::genesis::ValidatorSet;
+use crate::blockchain::Block;
 use crate::crypto::{verify_signature, KeyPair};
 use crate::{RJError, Result};
 
-fn signing_data(block: &Block) -> Vec<u8> {
+pub fn block_signing_data(hash: &crate::Hash) -> Vec<u8> {
     let mut d = b"RJ-BLOCKSIG-v1".to_vec();
-    d.extend_from_slice(block.hash.as_bytes());
+    d.extend_from_slice(hash.as_bytes());
     d
+}
+fn signing_data(block: &Block) -> Vec<u8> {
+    block_signing_data(&block.hash)
 }
 
 /// Setzt Producer, berechnet den Hash neu und signiert
@@ -21,11 +25,12 @@ pub fn sign_block(block: &mut Block, keypair: &KeyPair) -> Result<()> {
 }
 
 /// Prüft Producer-Berechtigung und Signatur (Block 0 hat keinen Producer)
-pub fn verify_block(block: &Block, genesis: &GenesisConfig) -> Result<()> {
+/// `set` = the validator set for this block's height
+pub fn verify_block(block: &Block, set: &ValidatorSet) -> Result<()> {
     if block.height == 0 {
         return Ok(());
     }
-    if !genesis.is_authority(&block.producer) {
+    if !set.contains(&block.producer) {
         return Err(RJError::ConsensusError("Block producer is not an authority".into()));
     }
     if !verify_signature(&signing_data(block), &block.signature, &block.producer)? {

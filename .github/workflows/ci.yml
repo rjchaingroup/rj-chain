@@ -26,6 +26,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --locked
 
+  # known vulnerabilities in dependencies (RustSec advisory database)
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      # bincode + chrono are only "unmaintained" (no known vulnerability) – replace before mainnet
+      - run: cargo audit --deny warnings --ignore RUSTSEC-2025-0141 --ignore RUSTSEC-2026-0543
+
+  # robustness tests + a short coverage-guided fuzz run of the network-facing decoders
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --locked --test robustness
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: |
+          cd fuzz
+          cargo +nightly fuzz run decode_blocks -- -max_total_time=120
+          cargo +nightly fuzz run tx_json -- -max_total_time=120
+
   # the real thing: join the public testnet from a fresh machine and reach the final block
   sync:
     needs: test

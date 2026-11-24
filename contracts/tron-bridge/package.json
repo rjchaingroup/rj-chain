@@ -1,0 +1,16 @@
+{
+  "name": "rj-tron-bridge",
+  "private": true,
+  "description": "RJ Chain <-> TRON bridge prototype (Nile testnet): wRJC TRC-20 + guardian multisig",
+  "license": "MIT",
+  "scripts": {
+    "build": "hardhat compile",
+    "test": "hardhat test"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "3.0.8",
+    "chai": "4.5.0",
+    "ethers": "6.13.4",
+    "hardhat": "2.22.17"
+  }
+}

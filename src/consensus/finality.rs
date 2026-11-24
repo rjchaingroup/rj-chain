@@ -20,6 +20,7 @@
 //!
 //! Votes are exchanged between nodes (submitVotes / getVotes) and are not part of the blocks,
 //! so block format and block hashes are unchanged.
+use crate::blockchain::genesis::ValidatorSet;
 use crate::blockchain::{Blockchain, GenesisConfig};
 use crate::crypto::{verify_signature, KeyPair};
 use crate::{Hash, RJError, Result};
@@ -70,7 +71,7 @@ pub struct Vote {
     pub signature: Vec<u8>,
 }
 
-fn signing_data(genesis: &Hash, s: &Checkpoint, t: &Checkpoint) -> Vec<u8> {
+pub fn vote_signing_data(genesis: &Hash, s: &Checkpoint, t: &Checkpoint) -> Vec<u8> {
     let mut d = b"RJ-VOTE-v1".to_vec();
     d.extend_from_slice(genesis.as_bytes());
     for c in [s, t] {
@@ -83,18 +84,19 @@ fn signing_data(genesis: &Hash, s: &Checkpoint, t: &Checkpoint) -> Vec<u8> {
 
 impl Vote {
     pub fn sign(key: &KeyPair, genesis: &Hash, source: Checkpoint, target: Checkpoint) -> Result<Vote> {
-        let signature = key.sign(&signing_data(genesis, &source, &target))?;
+        let signature = key.sign(&vote_signing_data(genesis, &source, &target))?;
         Ok(Vote { source, target, validator: key.public_key.clone(), signature })
     }
 
-    pub fn verify(&self, genesis: &Hash, g: &GenesisConfig) -> Result<()> {
+    /// `is_validator` = is this key a (recent) validator
+    pub fn verify(&self, genesis: &Hash, is_validator: impl Fn(&[u8]) -> bool) -> Result<()> {
         if self.target.epoch <= self.source.epoch || self.target.height < self.source.height {
             return Err(RJError::ConsensusError("Vote target must be newer than its source".into()));
         }
-        if !g.is_authority(&self.validator) {
+        if !is_validator(&self.validator) {
             return Err(RJError::ConsensusError("Vote from a key that is not a validator".into()));
         }
-        if !verify_signature(&signing_data(genesis, &self.source, &self.target), &self.signature, &self.validator)? {
+        if !verify_signature(&vote_signing_data(genesis, &self.source, &self.target), &self.signature, &self.validator)? {
             return Err(RJError::ConsensusError("Invalid vote signature".into()));
         }
         Ok(())
@@ -144,6 +146,12 @@ pub struct Finality {
     /// pairs of conflicting signed votes (proof of a misbehaving validator)
     pub evidence: Vec<(Vote, Vote)>,
     path: Option<PathBuf>,
+    /// copy of the chain's validator sets (Blockchain::vsets), updated by refresh()
+    sets: Vec<(u64, ValidatorSet)>,
+    /// our chain height when the sets were copied: with proof of stake, the set for a height above
+    /// it is not known yet – votes for such links are not counted (a node that is still syncing
+    /// would otherwise weigh them with an outdated set and justify a wrong checkpoint)
+    known_height: u64,
 }
 
 impl Finality {
@@ -152,8 +160,8 @@ impl Finality {
         let g0 = Checkpoint { height: 0, hash: chain.blocks[0].hash, epoch: 0 };
         let mut f = Finality {
             genesis_hash: g0.hash,
-            quorum: quorum(chain.genesis.authorities.len()),
-            validators: chain.genesis.authorities.len(),
+            quorum: quorum(chain.validators().len()),
+            validators: chain.validators().len(),
             pool: BTreeMap::new(),
             justified_set: [g0].into_iter().collect(),
             final_links: HashMap::new(),
@@ -163,6 +171,8 @@ impl Finality {
             last_vote: None,
             evidence: vec![],
             path,
+            sets: chain.vsets.clone(),
+            known_height: chain.height(),
         };
         if let Some(p) = f.path.clone().filter(|p| p.exists()) {
             let s: Saved = serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| RJError::StorageError(e.to_string()))?)
@@ -171,7 +181,11 @@ impl Finality {
                 f.finalized = fin;
                 f.justified_set.insert(fin);
             }
-            f.justified_set.extend(s.justified);
+            // PoS: justification depends on the validator sets – recompute it from votes instead
+            // of trusting an old file
+            if chain.genesis.staking.is_none() {
+                f.justified_set.extend(s.justified);
+            }
             f.certificate = s.certificate;
             f.last_vote = s.last_vote;
             f.prune();
@@ -197,6 +211,47 @@ impl Finality {
             file.sync_all().map_err(io)?;
         }
         std::fs::rename(&tmp, p).map_err(io)
+    }
+
+    fn set_for(&self, height: u64) -> &ValidatorSet {
+        let i = self.sets.partition_point(|(h, _)| *h <= height);
+        &self.sets[i.saturating_sub(1)].1
+    }
+    /// member of the current or the previous validator set
+    fn is_member(&self, pk: &[u8]) -> bool {
+        self.sets.iter().rev().take(2).any(|(_, s)| s.contains(pk))
+    }
+    /// Votes for a link from `s` are weighed with the set that verifies the block after `s`
+    fn has_quorum<'a>(&self, s: &Checkpoint, voters: impl Iterator<Item = &'a [u8]>) -> bool {
+        let set = self.set_for(s.height + 1);
+        if set.pos && s.height > self.known_height {
+            return false;
+        }
+        let mut seen: Vec<&[u8]> = Vec::new();
+        let mut w = 0u64;
+        for v in voters {
+            if !seen.contains(&v) {
+                seen.push(v);
+                w += set.weight(v);
+            }
+        }
+        set.is_quorum(w)
+    }
+    fn sync_sets(&mut self, chain: &Blockchain) {
+        let grown = chain.height() > self.known_height;
+        self.known_height = chain.height();
+        if self.sets != chain.vsets {
+            self.sets = chain.vsets.clone();
+            self.validators = chain.validators().len();
+            self.quorum = quorum(self.validators);
+            // weights changed: everything justified with the old weights is judged again
+            let fin = self.finalized;
+            self.justified_set.retain(|c| *c == fin || c.height == 0);
+            self.final_links.clear();
+            self.recompute();
+        } else if grown && chain.genesis.staking.is_some() {
+            self.recompute(); // links that were above our height can count now
+        }
     }
 
     fn prune(&mut self) {
@@ -244,7 +299,7 @@ impl Finality {
                 return Ok(false); // same vote (signatures are randomised, so compare the content)
             }
         }
-        v.verify(&self.genesis_hash, g)?;
+        v.verify(&self.genesis_hash, |pk| self.is_member(pk))?;
         let other = self.pool.values().filter_map(|m| m.get(&v.validator)).find(|o| is_slashable(o, &v)).cloned();
         if let Some(o) = other {
             if self.evidence.len() < MAX_EVIDENCE && !self.evidence.iter().any(|(a, b)| (a.link(), b.link()) == (o.link(), v.link())) {
@@ -268,17 +323,17 @@ impl Finality {
         let Some(first) = votes.first() else { return false };
         let (s, t) = first.link();
         if t.epoch != s.epoch + 1 || s.epoch <= self.finalized.epoch || t.epoch > epoch_at(g, now_ms) + 1
-            || self.final_links.contains_key(&s) || votes.len() > g.authorities.len() {
+            || self.final_links.contains_key(&s) || votes.len() > self.set_for(s.height + 1).len() {
             return false;
         }
         let mut seen: Vec<&[u8]> = Vec::new();
         for v in votes {
-            if v.link() != (s, t) || seen.contains(&v.validator.as_slice()) || v.verify(&self.genesis_hash, g).is_err() {
+            if v.link() != (s, t) || seen.contains(&v.validator.as_slice()) || v.verify(&self.genesis_hash, |pk| self.is_member(pk)).is_err() {
                 return false;
             }
             seen.push(v.validator.as_slice());
         }
-        if seen.len() < self.quorum {
+        if !self.has_quorum(&s, seen.iter().copied()) {
             return false;
         }
         self.justified_set.insert(s);
@@ -295,7 +350,7 @@ impl Finality {
                 links.entry(v.link()).or_default().push(v);
             }
         }
-        let links: Vec<_> = links.into_iter().filter(|(_, vs)| vs.len() >= self.quorum).collect();
+        let links: Vec<_> = links.into_iter().filter(|((s, _), vs)| self.has_quorum(s, vs.iter().map(|v| v.validator.as_slice()))).collect();
         loop {
             let mut changed = false;
             for ((s, t), vs) in &links {
@@ -323,6 +378,7 @@ impl Finality {
     /// Updates finalized/justified for our (possibly changed) chain. Returns a log line when a
     /// new block became final.
     pub fn refresh(&mut self, chain: &Blockchain) -> Option<String> {
+        self.sync_sets(chain);
         let fin = self.finalized;
         let best = self.final_links.keys()
             .filter(|s| s.epoch > fin.epoch && s.height >= fin.height && Self::on_chain(chain, s))
@@ -359,7 +415,8 @@ impl Finality {
     /// The vote is saved to disk before it is returned.
     pub fn make_vote(&mut self, chain: &Blockchain, key: &KeyPair, now_ms: i64) -> Result<Option<Vote>> {
         let g = &chain.genesis;
-        if !g.is_authority(&key.public_key) {
+        self.sync_sets(chain);
+        if !chain.validators().contains(&key.public_key) {
             return Ok(None);
         }
         let e = epoch_at(g, now_ms);
@@ -409,7 +466,7 @@ mod tests {
     fn net(n: usize, block_time: u64) -> Net {
         let keys: Vec<KeyPair> = (0..n).map(|_| KeyPair::generate()).collect();
         let g = GenesisConfig {
-            decimals: 8, block_time, min_fee: 0, token_create_fee: 1000, chain_id: "fin".into(), timestamp: 1000,
+            decimals: 8, block_time, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "fin".into(), timestamp: 1000,
             authorities: keys.iter().map(|k| PubKey(k.public_key.clone())).collect(),
             record_writers: vec![], allocations: vec![], message: String::new(),
         };
@@ -418,7 +475,7 @@ mod tests {
 
     /// appends an empty block in the slot of `ts` (signed by the slot owner)
     fn block_at(c: &mut Blockchain, keys: &[KeyPair], ts: i64) -> Block {
-        let pk = c.genesis.producer_for(ts).0.clone();
+        let pk = c.producer_for(c.height() + 1, ts).to_vec();
         let k = keys.iter().find(|k| k.public_key == pk).unwrap();
         let mut b = Block::new(c.height() + 1, ts, c.latest_block().hash, vec![], vec![]);
         sign_block(&mut b, k).unwrap();

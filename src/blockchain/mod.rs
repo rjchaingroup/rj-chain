@@ -1,5 +1,6 @@
 pub mod block;
 pub mod chain;
+pub mod ext;
 pub mod genesis;
 pub mod record;
 pub mod transaction;

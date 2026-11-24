@@ -34,6 +34,8 @@ pub struct Peers {
     client: reqwest::Client,
     /// per peer: newest justified epoch we already fetched votes for (avoids pulling the same votes every second)
     pulled: Mutex<std::collections::HashMap<String, u64>>,
+    /// peers that answered 404 on /bin/blocks (older version) → JSON only
+    no_bin: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Peers {
@@ -43,7 +45,7 @@ impl Peers {
     /// `own` = our public URL (--advertise), `path` = where the address book is kept
     pub fn with_discovery(seeds: Vec<String>, own: Option<String>, path: Option<std::path::PathBuf>) -> Self {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client");
-        Peers { book: Mutex::new(discovery::PeerBook::new(seeds, own, path)), client, pulled: Mutex::new(Default::default()) }
+        Peers { book: Mutex::new(discovery::PeerBook::new(seeds, own, path)), client, pulled: Mutex::new(Default::default()), no_bin: Mutex::new(Default::default()) }
     }
     fn book(&self) -> std::sync::MutexGuard<'_, discovery::PeerBook> {
         self.book.lock().unwrap_or_else(|p| p.into_inner())
@@ -80,9 +82,66 @@ impl Peers {
         Ok(v["result"].clone())
     }
 
+    fn bin_url(peer: &str) -> String {
+        format!("{}/bin/blocks", peer.trim_end_matches('/'))
+    }
+    fn uses_bin(&self, peer: &str) -> bool {
+        !self.no_bin.lock().unwrap_or_else(|p| p.into_inner()).contains(peer)
+    }
+    fn mark_no_bin(&self, peer: &str) {
+        self.no_bin.lock().unwrap_or_else(|p| p.into_inner()).insert(peer.to_string());
+    }
+    async fn read_limited(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
+        if resp.content_length().map_or(false, |n| n as usize > MAX_RESPONSE_BYTES) {
+            return Err("Response too large".into());
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+            if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err("Response too large".into());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
+    }
+
     async fn blocks(&self, peer: &str, from: u64, limit: u64) -> Result<Vec<Block>, String> {
+        if self.uses_bin(peer) {
+            let r = self.client.get(Self::bin_url(peer)).query(&[("from", from), ("limit", limit)]).send().await.map_err(|e| e.to_string())?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                self.mark_no_bin(peer);
+            } else if !r.status().is_success() {
+                return Err(format!("HTTP {}", r.status()));
+            } else {
+                let buf = Self::read_limited(r).await?;
+                return crate::storage::decode_blocks(&buf, 200).map_err(|e| e.to_string());
+            }
+        }
         let v = self.call(peer, "getBlocksFull", json!({ "from": from, "limit": limit })).await?;
         serde_json::from_value(v["blocks"].clone()).map_err(|e| e.to_string())
+    }
+
+    /// Push blocks to a peer: binary if it knows /bin/blocks, JSON submitBlocks otherwise
+    pub async fn submit_blocks(&self, peer: &str, blocks: &[Block]) -> Result<Value, String> {
+        if self.uses_bin(peer) {
+            let body = crate::storage::encode_blocks(blocks).map_err(|e| e.to_string())?;
+            let r = self.client.post(Self::bin_url(peer)).header("content-type", "application/octet-stream").body(body).send().await.map_err(|e| e.to_string())?;
+            let status = r.status();
+            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+                self.mark_no_bin(peer);
+            } else {
+                let buf = Self::read_limited(r).await?;
+                let v: Value = serde_json::from_slice(&buf).map_err(|e| e.to_string())?;
+                if let Some(e) = v.get("error") {
+                    return Err(e.as_str().unwrap_or("error").to_string());
+                }
+                if !status.is_success() {
+                    return Err(format!("HTTP {}", status));
+                }
+                return Ok(v["result"].clone());
+            }
+        }
+        self.call(peer, "submitBlocks", json!({ "blocks": blocks })).await
     }
 }
 
@@ -268,7 +327,7 @@ async fn push_to(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, peer_h: u64
         }
         let n_batch = batch.len() as u64;
         // ein Fork beim Peer muss als Ganzes ankommen: dann alles ab dem Vorgänger in einem Paket
-        peers.call(peer, "submitBlocks", json!({ "blocks": batch })).await?;
+        peers.submit_blocks(peer, &batch).await?;
         from += n_batch;
         sent += n_batch as usize;
     }
@@ -332,16 +391,26 @@ pub fn receive_blocks(node: &Arc<Mutex<Node>>, mut blocks: Vec<Block>) -> Result
         // validator that owns its slot. Without this, forged blocks would cost a full chain replay each (DoS).
         let now = chrono::Utc::now().timestamp();
         for b in &blocks {
-            if n.chain.genesis.producer_for(b.timestamp).0 != b.producer {
-                return Err(format!("Block {} rejected: not this validator's slot", b.height));
-            }
+            // PoS: the fork may have its own validator set after an era boundary – the cheap check
+            // only requires a recent validator; the full replay below checks the exact slot owner
+            let set = if n.chain.genesis.staking.is_none() {
+                if n.chain.producer_for(b.height, b.timestamp) != b.producer.as_slice() {
+                    return Err(format!("Block {} rejected: not this validator's slot", b.height));
+                }
+                n.chain.validators_at(b.height)
+            } else {
+                match n.chain.vsets.iter().rev().take(2).map(|(_, s)| s).find(|s| s.contains(&b.producer)) {
+                    Some(s) => s,
+                    None => return Err(format!("Block {} rejected: producer is not a validator", b.height)),
+                }
+            };
             if b.timestamp > now + crate::blockchain::chain::MAX_FUTURE_DRIFT {
                 return Err(format!("Block {} rejected: timestamp too far in the future", b.height));
             }
             if b.hash != b.calculate_hash() {
                 return Err(format!("Block {} rejected: invalid hash", b.height));
             }
-            crate::consensus::verify_block(b, &n.chain.genesis).map_err(|e| format!("Block {} rejected: {}", b.height, e))?;
+            crate::consensus::verify_block(b, set).map_err(|e| format!("Block {} rejected: {}", b.height, e))?;
         }
         (n.chain.genesis.clone(), n.chain.blocks[1..=anc as usize].to_vec(), my_h)
     };
@@ -366,11 +435,11 @@ pub fn broadcast_block(peers: Arc<Peers>, block: Block) {
     if targets.is_empty() {
         return;
     }
-    let params = json!({ "blocks": [block] });
+    let block = Arc::new(block);
     for peer in targets {
-        let (p, params) = (peers.clone(), params.clone());
+        let (p, b) = (peers.clone(), block.clone());
         tokio::spawn(async move {
-            let _ = p.call(&peer, "submitBlocks", params).await;   // errors: sync loop catches up
+            let _ = p.submit_blocks(&peer, std::slice::from_ref(&*b)).await;   // errors: sync loop catches up
         });
     }
 }
@@ -585,7 +654,7 @@ mod tests {
 
     fn genesis(auth: &KeyPair) -> GenesisConfig {
         GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None,
             chain_id: "push".into(), timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())],
             record_writers: vec![], allocations: vec![], message: String::new(),

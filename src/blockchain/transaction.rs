@@ -10,7 +10,7 @@ pub const MAX_TOKEN_DECIMALS: u8 = 18;
 
 /// Was eine Transaktion tut. `Transfer` = RJC senden (wie bisher, gleiche Signatur wie v2).
 /// Token-Aktionen bewegen kein RJC (`amount` = 0); die Gebühr wird immer in RJC bezahlt.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TxAction {
     #[default]
@@ -64,6 +64,172 @@ pub enum TxAction {
     },
     /// Return an expired lock to its sender (anyone may send it; `to` must be the lock's sender)
     HtlcRefund { id: Hash },
+
+    // ---- since rj-testnet-3 (see ext_activation) – signed as "RJ-EXT-v1", stored as JSON ----
+    /// New multisig wallet: `threshold` of `owners` must approve every payment. The wallet's
+    /// address is msig_address(chain_id, from, nonce) – nobody holds a key for it. `to` = sender.
+    MultisigCreate {
+        #[serde(with = "crate::hexaddrs")]
+        owners: Vec<Address>,
+        threshold: u8,
+    },
+    /// An owner proposes an operation for `wallet` (and approves it). Executes as soon as
+    /// `threshold` owners approved, before `expires` (unix seconds). Proposal id =
+    /// msig_proposal_id(chain_id, from, nonce). `to` = wallet.
+    MultisigPropose {
+        #[serde(with = "crate::hexaddr")]
+        wallet: Address,
+        op: MsigOp,
+        expires: i64,
+        /// optional unique reference per wallet (bridges: the burn event on the other chain) –
+        /// a second proposal with the same reference is refused while the first is open or executed
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reference: String,
+    },
+    /// An owner approves a proposal (executes it when the threshold is reached). `to` = wallet.
+    MultisigApprove { proposal: Hash },
+    /// The proposer withdraws an open proposal. `to` = wallet.
+    MultisigCancel { proposal: Hash },
+    /// Token owner hands the token (mint right) to `to` – e.g. to a multisig wallet (bridges)
+    TokenSetOwner { symbol: String },
+    /// DEX: add liquidity to the RJC/`symbol` pool (creates it if missing). Pays `rjc` RJC and the
+    /// matching amount of tokens (at most `token_max`); gets pool shares (at least `min_shares`).
+    PoolAdd {
+        symbol: String,
+        #[serde(with = "crate::u64str")]
+        rjc: u64,
+        #[serde(with = "crate::u64str")]
+        token_max: u64,
+        #[serde(with = "crate::u64str")]
+        min_shares: u64,
+        deadline: i64,
+    },
+    /// DEX: return pool shares for RJC + tokens (at least the given minimums)
+    PoolRemove {
+        symbol: String,
+        #[serde(with = "crate::u64str")]
+        shares: u64,
+        #[serde(with = "crate::u64str")]
+        min_rjc: u64,
+        #[serde(with = "crate::u64str")]
+        min_token: u64,
+        deadline: i64,
+    },
+    /// DEX: swap against the pool (constant product, 0.3 % fee for the liquidity providers).
+    /// `sell_rjc` = pay RJC and get tokens, otherwise the other way round. Fails if less than
+    /// `min_out` would come out (slippage protection) or after `deadline`.
+    Swap {
+        symbol: String,
+        sell_rjc: bool,
+        #[serde(with = "crate::u64str")]
+        amount_in: u64,
+        #[serde(with = "crate::u64str")]
+        min_out: u64,
+        deadline: i64,
+    },
+    /// Staking: bond RJC; the sender's key becomes a validator candidate (`to` = sender)
+    Stake {
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Staking: start unbonding (stays slashable until released after the unbonding period)
+    Unstake {
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Staking: pay out all unbonded RJC whose unbonding period is over
+    Withdraw,
+    /// Proof that a validator signed two conflicting finality votes → its stake is slashed
+    SlashVotes { a: Box<crate::consensus::finality::Vote>, b: Box<crate::consensus::finality::Vote> },
+    /// Proof that a validator signed two different blocks for the same slot → slashed
+    SlashBlocks { a: Box<BlockHeader>, b: Box<BlockHeader> },
+    /// RJC transfer (`amount` to `to`) with a short note – e.g. the destination address for a
+    /// bridge deposit or an exchange's deposit reference
+    TransferMemo { memo: String },
+}
+
+pub const MAX_MEMO: usize = 128;
+
+/// What a multisig proposal does
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MsigOp {
+    /// Pay `amount` of `asset` ("RJC" or a token) from the wallet to `to`
+    Transfer {
+        asset: String,
+        #[serde(with = "crate::hexaddr")]
+        to: Address,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Mint a token owned by the wallet (bridges: wrapped assets)
+    TokenMint {
+        symbol: String,
+        #[serde(with = "crate::hexaddr")]
+        to: Address,
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Replace owners and threshold
+    SetOwners {
+        #[serde(with = "crate::hexaddrs")]
+        owners: Vec<Address>,
+        threshold: u8,
+    },
+}
+
+/// A block header as evidence (everything the block hash covers, plus the signature)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BlockHeader {
+    pub height: u64,
+    pub timestamp: i64,
+    pub previous_hash: Hash,
+    pub transactions_root: Hash,
+    pub records_root: Hash,
+    #[serde(with = "crate::hexbytes")]
+    pub producer: Vec<u8>,
+    #[serde(with = "crate::hexbytes")]
+    pub signature: Vec<u8>,
+}
+
+pub const MSIG_MAX_OWNERS: usize = 20;
+pub const MSIG_MAX_OPEN_PROPOSALS: usize = 32;
+pub const PROPOSAL_MAX_SECS: i64 = 30 * 24 * 3600;
+
+/// Address of the multisig wallet created by (from, nonce). Different domain than key addresses
+/// (SHA-512 of a public key), so no key can ever belong to it.
+pub fn msig_address(chain_id: &str, from: &Address, nonce: u64) -> Address {
+    let h = hash_sha512(&bincode::serialize(&("RJ-MSIG-ADDR-v1", chain_id, from, nonce)).unwrap());
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&h[..32]);
+    a
+}
+pub fn msig_proposal_id(chain_id: &str, from: &Address, nonce: u64) -> Hash {
+    hash_sha512(&bincode::serialize(&("RJ-MSIG-PROP-v1", chain_id, from, nonce)).unwrap())
+}
+
+/// Height from which multisig, DEX, token owner change and staking transactions are allowed
+pub fn ext_activation(chain_id: &str) -> u64 {
+    match chain_id {
+        "rj-testnet-1" | "rj-testnet-2" => u64::MAX,
+        _ => 0,
+    }
+}
+
+fn valid_owners(owners: &[Address], threshold: u8) -> std::result::Result<(), &'static str> {
+    if owners.is_empty() || owners.len() > MSIG_MAX_OWNERS {
+        return Err("Multisig needs 1-20 owners");
+    }
+    let mut s = owners.to_vec();
+    s.sort();
+    s.dedup();
+    if s.len() != owners.len() {
+        return Err("Multisig owners must be different");
+    }
+    if threshold == 0 || threshold as usize > owners.len() {
+        return Err("Multisig threshold must be 1..=number of owners");
+    }
+    Ok(())
 }
 
 pub const HTLC_MIN_SECS: i64 = 60;
@@ -101,7 +267,11 @@ impl TxAction {
             | TxAction::TokenMint { symbol, .. }
             | TxAction::TokenBurn { symbol, .. } => Some(symbol),
             TxAction::HtlcLock { asset, .. } => if asset == "RJC" { None } else { Some(asset) },
-            TxAction::HtlcClaim { .. } | TxAction::HtlcRefund { .. } => None,
+            TxAction::TokenSetOwner { symbol }
+            | TxAction::PoolAdd { symbol, .. }
+            | TxAction::PoolRemove { symbol, .. }
+            | TxAction::Swap { symbol, .. } => Some(symbol),
+            _ => None,
         }
     }
     pub fn kind(&self) -> &'static str {
@@ -114,7 +284,26 @@ impl TxAction {
             TxAction::HtlcLock { .. } => "htlc_lock",
             TxAction::HtlcClaim { .. } => "htlc_claim",
             TxAction::HtlcRefund { .. } => "htlc_refund",
+            TxAction::MultisigCreate { .. } => "multisig_create",
+            TxAction::MultisigPropose { .. } => "multisig_propose",
+            TxAction::MultisigApprove { .. } => "multisig_approve",
+            TxAction::MultisigCancel { .. } => "multisig_cancel",
+            TxAction::TokenSetOwner { .. } => "token_set_owner",
+            TxAction::PoolAdd { .. } => "pool_add",
+            TxAction::PoolRemove { .. } => "pool_remove",
+            TxAction::Swap { .. } => "swap",
+            TxAction::Stake { .. } => "stake",
+            TxAction::Unstake { .. } => "unstake",
+            TxAction::Withdraw => "withdraw",
+            TxAction::SlashVotes { .. } => "slash_votes",
+            TxAction::SlashBlocks { .. } => "slash_blocks",
+            TxAction::TransferMemo { .. } => "transfer_memo",
         }
+    }
+    /// Actions added with rj-testnet-3 (multisig, DEX, owner change, staking)
+    pub fn is_ext(&self) -> bool {
+        !self.is_transfer() && !self.is_htlc() && !matches!(self,
+            TxAction::TokenCreate { .. } | TxAction::TokenTransfer { .. } | TxAction::TokenMint { .. } | TxAction::TokenBurn { .. })
     }
     pub fn is_htlc(&self) -> bool {
         matches!(self, TxAction::HtlcLock { .. } | TxAction::HtlcClaim { .. } | TxAction::HtlcRefund { .. })
@@ -188,6 +377,23 @@ impl Transaction {
     /// Zu signierende Daten (ohne Signatur). Mit Domänen-Präfix, damit eine Signatur
     /// nie als Signatur für einen anderen Datentyp (Record, Block) missbraucht werden kann.
     pub fn signable_data(&self) -> Vec<u8> {
+        // Actions since testnet-3: the action itself as JSON (fixed field order, numbers > 2^53
+        // as strings) – simple to rebuild in JavaScript or any other language
+        if self.action.is_ext() {
+            return bincode::serialize(&(
+                "RJ-EXT-v1",
+                &self.chain_id,
+                &self.from,
+                &self.to,
+                self.amount,
+                self.fee,
+                self.nonce,
+                self.timestamp,
+                self.action.kind(),
+                serde_json::to_string(&self.action).unwrap(),
+            ))
+            .unwrap();
+        }
         // Token-Aktionen: eigener Präfix + alle Felder ausdrücklich in fester Reihenfolge
         // (einfach in anderen Sprachen nachzubauen: Strings = u64-Länge + Bytes, Zahlen little-endian)
         if self.action.is_htlc() {
@@ -289,6 +495,9 @@ impl Transaction {
         }
         if self.action.is_htlc() {
             return self.validate_htlc_action();
+        }
+        if self.action.is_ext() {
+            return self.validate_ext_action();
         }
         if !self.action.is_transfer() {
             return self.validate_token_action();
@@ -393,9 +602,112 @@ impl Transaction {
         Ok(())
     }
 
+    fn validate_ext_action(&self) -> Result<()> {
+        let bad = |m: &str| Err(RJError::InvalidTransaction(m.to_string()));
+        if let TxAction::TransferMemo { memo } = &self.action {
+            if self.amount == 0 || self.amount > MAX_AMOUNT || self.from == self.to {
+                return bad("Transfer: amount must be > 0 and the recipient another address");
+            }
+            if memo.is_empty() || memo.len() > MAX_MEMO || memo.chars().any(|c| c.is_control()) {
+                return bad("Memo: 1-128 bytes, no control characters");
+            }
+            return Ok(());
+        }
+        if self.amount != 0 {
+            return bad("This transaction type carries its amounts in the action (amount must be 0)");
+        }
+        let amt_ok = |a: u64| a > 0 && a <= MAX_AMOUNT;
+        match &self.action {
+            TxAction::MultisigCreate { owners, threshold } => {
+                if let Err(e) = valid_owners(owners, *threshold) {
+                    return bad(e);
+                }
+                if self.to != self.from {
+                    return bad("Multisig create: 'to' must be the sender");
+                }
+            }
+            TxAction::MultisigPropose { wallet, op, expires, reference } => {
+                if reference.len() > MAX_MEMO || reference.chars().any(|c| c.is_control()) {
+                    return bad("Reference: at most 128 bytes, no control characters");
+                }
+                if self.to != *wallet {
+                    return bad("Multisig propose: 'to' must be the wallet");
+                }
+                if *expires <= 0 {
+                    return bad("Proposal expiry must be a unix time");
+                }
+                match op {
+                    MsigOp::Transfer { asset, amount, to } => {
+                        if asset != "RJC" && !valid_symbol(asset) {
+                            return bad("Asset must be RJC or a token symbol");
+                        }
+                        if !amt_ok(*amount) {
+                            return bad("Amount must be > 0");
+                        }
+                        if to == wallet {
+                            return bad("Cannot pay the wallet itself");
+                        }
+                    }
+                    MsigOp::TokenMint { symbol, amount, .. } => {
+                        if !valid_symbol(symbol) || !amt_ok(*amount) {
+                            return bad("Invalid token mint");
+                        }
+                    }
+                    MsigOp::SetOwners { owners, threshold } => {
+                        if let Err(e) = valid_owners(owners, *threshold) {
+                            return bad(e);
+                        }
+                    }
+                }
+            }
+            TxAction::MultisigApprove { .. } | TxAction::MultisigCancel { .. } => {}
+            TxAction::TokenSetOwner { symbol } => {
+                if !valid_symbol(symbol) {
+                    return bad("Invalid token symbol");
+                }
+                if self.to == self.from {
+                    return bad("New owner must be another address");
+                }
+            }
+            TxAction::PoolAdd { symbol, rjc, token_max, deadline, .. } => {
+                if !valid_symbol(symbol) || !amt_ok(*rjc) || !amt_ok(*token_max) || *deadline <= 0 {
+                    return bad("Invalid pool deposit");
+                }
+            }
+            TxAction::PoolRemove { symbol, shares, deadline, .. } => {
+                if !valid_symbol(symbol) || !amt_ok(*shares) || *deadline <= 0 {
+                    return bad("Invalid pool withdrawal");
+                }
+            }
+            TxAction::Swap { symbol, amount_in, deadline, .. } => {
+                if !valid_symbol(symbol) || !amt_ok(*amount_in) || *deadline <= 0 {
+                    return bad("Invalid swap");
+                }
+            }
+            TxAction::Stake { amount } | TxAction::Unstake { amount } => {
+                if !amt_ok(*amount) {
+                    return bad("Amount must be > 0");
+                }
+            }
+            TxAction::Withdraw | TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. } => {}
+            _ => unreachable!(),
+        }
+        if matches!(self.action, TxAction::PoolAdd { .. } | TxAction::PoolRemove { .. } | TxAction::Swap { .. }
+            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw) && self.to != self.from {
+            return bad("'to' must be the sender");
+        }
+        Ok(())
+    }
+
     /// All RJC this tx takes from the sender: amount + fee, plus RJC locked by an HTLC
     pub fn rjc_spend(&self) -> Result<u64> {
-        let locked = match &self.action { TxAction::HtlcLock { asset, amount, .. } if asset == "RJC" => *amount, _ => 0 };
+        let locked = match &self.action {
+            TxAction::HtlcLock { asset, amount, .. } if asset == "RJC" => *amount,
+            TxAction::Stake { amount } => *amount,
+            TxAction::PoolAdd { rjc, .. } => *rjc,
+            TxAction::Swap { sell_rjc: true, amount_in, .. } => *amount_in,
+            _ => 0,
+        };
         self.total_cost()?.checked_add(locked).ok_or_else(|| RJError::InvalidTransaction("Amount + fee overflow".into()))
     }
 

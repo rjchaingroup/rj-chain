@@ -211,6 +211,19 @@ pub mod u64str {
 }
 
 /// RJC-Einheiten: 1 RJC = 100.000.000 kleinste Einheiten (wie Bitcoin/Satoshi)
+/// Serde helper for a list of addresses (JSON: list of hex strings, "RJ" prefix accepted)
+pub mod hexaddrs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct A(#[serde(with = "crate::hexaddr")] [u8; 32]);
+    pub fn serialize<S: Serializer>(v: &[[u8; 32]], s: S) -> std::result::Result<S::Ok, S::Error> {
+        v.iter().map(|a| A(*a)).collect::<Vec<_>>().serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<[u8; 32]>, D::Error> {
+        Ok(Vec::<A>::deserialize(d)?.into_iter().map(|a| a.0).collect())
+    }
+}
+
 pub mod units {
     pub const DECIMALS: u32 = 8;
     pub const COIN: u64 = 100_000_000;

@@ -1,4 +1,6 @@
-use super::genesis::GenesisConfig;
+use super::ext::{self, ExtState};
+use super::genesis::{GenesisConfig, ValidatorSet};
+use super::transaction::{ext_activation, msig_proposal_id, MsigOp};
 use super::{Block, Record, Transaction, TxAction};
 use super::transaction::{htlc_activation, htlc_id, sha256, HTLC_MAX_SECS, HTLC_MIN_SECS, MAX_TOKEN_SUPPLY};
 use crate::consensus;
@@ -70,6 +72,8 @@ pub struct Ledger {
     pub tokens: HashMap<String, TokenInfo>,
     pub token_balances: HashMap<(String, Address), u64>,
     pub htlcs: HashMap<Hash, Htlc>,
+    /// multisig, DEX, staking (testnet-3)
+    pub x: ExtState,
 }
 
 pub struct Blockchain {
@@ -79,6 +83,9 @@ pub struct Blockchain {
     pub tokens: HashMap<String, TokenInfo>,
     pub token_balances: HashMap<(String, Address), u64>,
     pub htlcs: HashMap<Hash, Htlc>,
+    pub x: ExtState,
+    /// validator sets: (first height they verify, set) – ascending, never empty
+    pub vsets: Vec<(u64, ValidatorSet)>,
     pub genesis: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
@@ -97,6 +104,27 @@ impl Blockchain {
             let e = balances.entry(a.address).or_insert(0u64);
             *e += a.amount;
         }
+        let mut x = ExtState::default();
+        if let Some(st) = &cfg.staking {
+            // PoS: the starting validators are exactly the authorities, each with a stake
+            let mut a: Vec<&[u8]> = cfg.authorities.iter().map(|k| k.0.as_slice()).collect();
+            let mut b: Vec<&[u8]> = st.genesis_stakes.iter().map(|k| k.public_key.0.as_slice()).collect();
+            a.sort();
+            b.sort();
+            b.dedup();
+            if a != b || st.genesis_stakes.len() != b.len() || st.genesis_stakes.iter().any(|s| s.amount < st.min_stake.max(1))
+                || st.era_blocks == 0 || st.max_validators == 0 || st.unbonding_secs < 0 || st.slash_pct > 100 || st.reporter_pct > 100 {
+                return Err(RJError::ConsensusError("Invalid staking config (stakes must match authorities, ≥ min_stake)".into()));
+            }
+            for gs in &st.genesis_stakes {
+                total = total.checked_add(gs.amount).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
+                let addr = public_key_to_address(&gs.public_key.0);
+                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false });
+            }
+        }
+        if total > super::transaction::MAX_AMOUNT {
+            return Err(RJError::InvalidBlock("Genesis supply too large".into()));
+        }
         let genesis = Block::genesis(&cfg);
         Ok(Blockchain {
             blocks: vec![genesis],
@@ -105,6 +133,8 @@ impl Blockchain {
             tokens: HashMap::new(),
             token_balances: HashMap::new(),
             htlcs: HashMap::new(),
+            x,
+            vsets: vec![(1, cfg.initial_validators())],
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
@@ -176,7 +206,74 @@ impl Blockchain {
                 if let Some(b) = diff.token_balances.get(&k).or_else(|| self.token_balances.get(&k)) { l.token_balances.insert(k, *b); }
             }
         }
+        if tx.action.is_ext() {
+            self.touch_ext(diff, tx, &mut l);
+        }
         l
+    }
+
+    /// The extra entries an ext action can touch (wallet, proposal, its payee and token, pool,
+    /// pool shares, stakes). Must list EVERYTHING ext::apply reads or writes – checked against a
+    /// full-state run in the tests (test_touched_matches_full_state).
+    fn touch_ext(&self, diff: &Ledger, tx: &Transaction, l: &mut Ledger) {
+        let bal = |l: &mut Ledger, a: Address| {
+            if let Some(b) = diff.balances.get(&a).or_else(|| self.balances.get(&a)) { l.balances.insert(a, *b); }
+        };
+        let tok = |l: &mut Ledger, s: &str, a: Address| {
+            let k = (s.to_string(), a);
+            if let Some(b) = diff.token_balances.get(&k).or_else(|| self.token_balances.get(&k)) { l.token_balances.insert(k, *b); }
+            if let Some(t) = diff.tokens.get(s).or_else(|| self.tokens.get(s)) { l.tokens.insert(s.to_string(), t.clone()); }
+        };
+        let wallet = |l: &mut Ledger, w: Address| {
+            if let Some(x) = diff.x.wallets.get(&w).or_else(|| self.x.wallets.get(&w)) { l.x.wallets.insert(w, x.clone()); }
+        };
+        let op_keys = |l: &mut Ledger, w: Address, op: &MsigOp| match op {
+            MsigOp::Transfer { asset, to, .. } => {
+                if asset == "RJC" { bal(l, w); bal(l, *to); } else { tok(l, asset, w); tok(l, asset, *to); }
+            }
+            MsigOp::TokenMint { symbol, to, .. } => tok(l, symbol, *to),
+            MsigOp::SetOwners { .. } => {}
+        };
+        let stake = |l: &mut Ledger, a: Address| {
+            if let Some(x) = diff.x.stakes.get(&a).or_else(|| self.x.stakes.get(&a)) { l.x.stakes.insert(a, x.clone()); }
+        };
+        match &tx.action {
+            TxAction::MultisigCreate { .. } => {
+                let a = super::transaction::msig_address(&tx.chain_id, &tx.from, tx.nonce);
+                wallet(l, a);
+            }
+            TxAction::MultisigPropose { wallet: w, op, reference, .. } => {
+                wallet(l, *w);
+                let id = msig_proposal_id(&tx.chain_id, &tx.from, tx.nonce);
+                if let Some(p) = diff.x.proposals.get(&id).or_else(|| self.x.proposals.get(&id)) { l.x.proposals.insert(id, p.clone()); }
+                if !reference.is_empty() {
+                    let k = (*w, reference.clone());
+                    if let Some(old) = diff.x.refs.get(&k).or_else(|| self.x.refs.get(&k)) {
+                        let old = *old;
+                        l.x.refs.insert(k, old);
+                        if let Some(p) = diff.x.proposals.get(&old).or_else(|| self.x.proposals.get(&old)) { l.x.proposals.insert(old, p.clone()); }
+                    }
+                }
+                op_keys(l, *w, op);
+            }
+            TxAction::MultisigApprove { proposal } | TxAction::MultisigCancel { proposal } => {
+                if let Some(p) = diff.x.proposals.get(proposal).or_else(|| self.x.proposals.get(proposal)) {
+                    let p = p.clone();
+                    wallet(l, p.wallet);
+                    op_keys(l, p.wallet, &p.op);
+                    l.x.proposals.insert(*proposal, p);
+                }
+            }
+            TxAction::PoolAdd { symbol, .. } | TxAction::PoolRemove { symbol, .. } | TxAction::Swap { symbol, .. } => {
+                if let Some(p) = diff.x.pools.get(symbol).or_else(|| self.x.pools.get(symbol)) { l.x.pools.insert(symbol.clone(), p.clone()); }
+                let k = (symbol.clone(), tx.from);
+                if let Some(v) = diff.x.lp.get(&k).or_else(|| self.x.lp.get(&k)) { l.x.lp.insert(k, *v); }
+            }
+            TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw => stake(l, tx.from),
+            TxAction::SlashVotes { a, .. } => stake(l, public_key_to_address(&a.validator)),
+            TxAction::SlashBlocks { a, .. } => stake(l, public_key_to_address(&a.producer)),
+            _ => {}
+        }
     }
     fn merge(diff: &mut Ledger, l: Ledger) {
         diff.balances.extend(l.balances);
@@ -184,10 +281,12 @@ impl Blockchain {
         diff.tokens.extend(l.tokens);
         diff.token_balances.extend(l.token_balances);
         diff.htlcs.extend(l.htlcs);
+        diff.x.merge(l.x);
     }
     /// All RJC: balances plus RJC held in open locks
     pub fn total_supply(&self) -> u64 {
         self.balances.values().sum::<u64>() + self.htlcs.values().filter(|h| h.state == "open" && h.asset == "RJC").map(|h| h.amount).sum::<u64>()
+            + self.x.rjc_held()
     }
     /// Locks where the address is sender or recipient, newest first
     pub fn htlcs_of(&self, a: &Address) -> Vec<&Htlc> {
@@ -195,6 +294,27 @@ impl Blockchain {
         v.sort_by(|x, y| y.created_height.cmp(&x.created_height));
         v
     }
+    fn ctx(&self, height: u64, time: i64) -> ext::Ctx<'_> {
+        ext::Ctx { g: &self.genesis, height, time, set: self.validators_at(height), genesis_hash: &self.blocks[0].hash }
+    }
+    /// Validator set that verifies the block at `height`
+    pub fn validators_at(&self, height: u64) -> &ValidatorSet {
+        let i = self.vsets.partition_point(|(h, _)| *h <= height);
+        &self.vsets[i.saturating_sub(1)].1
+    }
+    /// Validator set for the next block
+    pub fn validators(&self) -> &ValidatorSet {
+        self.validators_at(self.height() + 1)
+    }
+    /// Who may produce the block at `height` with this timestamp
+    pub fn producer_for(&self, height: u64, timestamp: i64) -> &[u8] {
+        &self.validators_at(height).producer_for_slot(self.genesis.slot(timestamp)).0
+    }
+    /// Is this key a validator now or in the previous set (finality votes may still arrive)
+    pub fn is_recent_validator(&self, pk: &[u8]) -> bool {
+        self.vsets.iter().rev().take(2).any(|(_, s)| s.contains(pk))
+    }
+
     pub fn get_record(&self, h: &Hash) -> Option<(&Block, &Record)> {
         let (bh, i) = *self.record_index.get(h)?;
         let b = &self.blocks[bh as usize];
@@ -210,9 +330,10 @@ impl Blockchain {
     /// entries (a diff on top of the current state).
     fn simulate(&self, txs: &[Transaction], producer_addr: &Address, height: u64, time: i64) -> Result<Ledger> {
         let mut diff = Ledger::default();
+        let c = self.ctx(height, time);
         for tx in txs {
             let mut l = self.touched(&diff, tx, producer_addr);
-            Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height, time)?;
+            Self::apply_tx(&c, &mut l, tx, producer_addr)?;
             Self::merge(&mut diff, l);
         }
         Ok(diff)
@@ -223,7 +344,8 @@ impl Blockchain {
     }
 
     /// `time` = the block's timestamp (HTLC time locks are checked against it)
-    fn apply_tx(g: &GenesisConfig, l: &mut Ledger, tx: &Transaction, producer_addr: &Address, height: u64, time: i64) -> Result<()> {
+    fn apply_tx(c: &ext::Ctx, l: &mut Ledger, tx: &Transaction, producer_addr: &Address) -> Result<()> {
+        let (g, height, time) = (c.g, c.height, c.time);
         let bad = |m: String| Err(RJError::InvalidTransaction(m));
         if tx.chain_id != g.chain_id {
             return bad(format!("Wrong chain id: expected {}, got {}", g.chain_id, tx.chain_id));
@@ -236,6 +358,9 @@ impl Blockchain {
         }
         if tx.action.is_htlc() && height < htlc_activation(&g.chain_id) {
             return bad("HTLCs are not active on this network yet".into());
+        }
+        if tx.action.is_ext() && height < ext_activation(&g.chain_id) {
+            return bad("This transaction type is not active on this network".into());
         }
         let expected = *l.nonces.get(&tx.from).unwrap_or(&0);
         if tx.nonce != expected {
@@ -380,6 +505,7 @@ impl Blockchain {
                 }
                 l.htlcs.insert(id, h);
             }
+            _ => ext::apply(c, l, tx, cost)?,
         }
         // RJC bewegen (read again: an HTLC payout to the sender itself may have changed it)
         let bal = *l.balances.get(&tx.from).unwrap_or(&0);
@@ -423,7 +549,7 @@ impl Blockchain {
         if block.height > 1 && self.genesis.slot(block.timestamp) <= self.genesis.slot(prev.timestamp) {
             return Err(RJError::InvalidBlock("Slot already used".into()));
         }
-        if self.genesis.producer_for(block.timestamp).0 != block.producer {
+        if self.producer_for(block.height, block.timestamp) != block.producer.as_slice() {
             return Err(RJError::ConsensusError("Not this validator's slot".into()));
         }
         if check_clock && block.timestamp > chrono::Utc::now().timestamp() + MAX_FUTURE_DRIFT {
@@ -434,7 +560,7 @@ impl Blockchain {
         }
         // validator signature first (one check) – forged blocks are rejected before the
         // many transaction signatures inside are verified
-        consensus::verify_block(&block, &self.genesis)?;
+        consensus::verify_block(&block, self.validators_at(block.height))?;
         use rayon::prelude::*;
         let tx_hashes: Vec<Hash> = block.transactions.par_iter().map(|t| t.hash()).collect();
         block.validate_structure_with(&tx_hashes, check_entries)?;
@@ -458,7 +584,17 @@ impl Blockchain {
             }
         }
         let producer_addr = public_key_to_address(&block.producer);
-        let l = self.simulate(&block.transactions, &producer_addr, block.height, block.timestamp)?;
+        let mut l = self.simulate(&block.transactions, &producer_addr, block.height, block.timestamp)?;
+        // PoS block reward (0 unless the genesis sets one)
+        let reward = self.genesis.staking.as_ref().map_or(0, |s| s.block_reward);
+        if reward > 0 {
+            let b = l.balances.get(&producer_addr).or_else(|| self.balances.get(&producer_addr)).copied().unwrap_or(0);
+            let nb = b.checked_add(reward).filter(|_| self.total_supply().saturating_add(reward) <= super::transaction::MAX_AMOUNT);
+            if let Some(nb) = nb {
+                l.balances.insert(producer_addr, nb);
+            }
+        }
+        let slashed = block.transactions.iter().any(|t| matches!(t.action, TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. }));
 
         // Übernehmen (only the changed entries)
         self.balances.extend(l.balances);
@@ -466,14 +602,56 @@ impl Blockchain {
         self.tokens.extend(l.tokens);
         self.token_balances.extend(l.token_balances);
         self.htlcs.extend(l.htlcs);
+        self.x.merge(l.x);
         for (i, h) in tx_hashes.into_iter().enumerate() {
             self.tx_index.insert(h, (block.height, i));
         }
         for (i, r) in block.records.iter().enumerate() {
             self.record_index.insert(r.hash(), (block.height, i));
         }
+        let height = block.height;
         self.blocks.push(block);
+        // (after the push: the era's last block counts too)
+        // PoS: new validator set at every era boundary, and right after a slashing
+        if let Some(st) = &self.genesis.staking {
+            let era_end = height % st.era_blocks == 0;
+            if era_end && height >= st.era_blocks {
+                self.mark_inactive(st.era_blocks);
+            }
+            if era_end || slashed {
+                if let Some(set) = ext::compute_set(&self.genesis, &self.x.stakes) {
+                    if &set != self.validators_at(height + 1) {
+                        self.vsets.push((height + 1, set));
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// End of an era: validators that produced nothing although they should have produced many
+    /// blocks leave the set (see ext::INACTIVE_MIN_EXPECTED)
+    fn mark_inactive(&mut self, era: u64) {
+        let h = self.height();
+        let set = self.validators_at(h).clone();
+        let total = set.total().max(1) as u128;
+        let from = (h + 1).saturating_sub(era).max(1);
+        // only blocks verified by this same set count (a set change inside the era → skip)
+        if self.validators_at(from) != &set {
+            return;
+        }
+        for (pk, w) in &set.members {
+            let expected = (era as u128 * *w as u128 / total) as u64;
+            if expected < ext::INACTIVE_MIN_EXPECTED {
+                continue;
+            }
+            let produced = self.blocks[from as usize..=h as usize].iter().any(|b| b.producer == pk.0);
+            if !produced {
+                if let Some(s) = self.x.stakes.get_mut(&public_key_to_address(&pk.0)) {
+                    s.inactive = true;
+                }
+            }
+        }
     }
 
     /// Prüft eine einzelne Transaktion gegen den aktuellen Zustand (für den Wartebereich).
@@ -484,7 +662,7 @@ impl Blockchain {
         // only the entries the tx can touch (instead of the whole state)
         let mut l = self.touched(&Ledger::default(), tx, &[0u8; 32]);
         let time = chrono::Utc::now().timestamp().max(self.latest_block().timestamp);
-        Self::apply_tx(&self.genesis, &mut l, tx, &[0u8; 32], self.height() + 1, time)
+        Self::apply_tx(&self.ctx(self.height() + 1, time), &mut l, tx, &[0u8; 32])
     }
 
     /// Wählt aus Kandidaten die Transaktionen, die nacheinander gültig sind (ungültige werden übersprungen).
@@ -496,6 +674,7 @@ impl Blockchain {
         let height = self.height() + 1;
         let time = time.max(self.latest_block().timestamp);
         let mut out = Vec::new();
+        let c = self.ctx(height, time);
         let mut sorted: Vec<&Transaction> = candidates.iter().collect();
         sorted.sort_by(|a, b| a.from.cmp(&b.from).then(a.nonce.cmp(&b.nonce)));
         for tx in sorted {
@@ -503,7 +682,7 @@ impl Blockchain {
                 break;
             }
             let mut l = self.touched(&diff, tx, producer_addr);
-            if Self::apply_tx(&self.genesis, &mut l, tx, producer_addr, height, time).is_ok() {
+            if Self::apply_tx(&c, &mut l, tx, producer_addr).is_ok() {
                 Self::merge(&mut diff, l);
                 out.push(tx.clone());
             }
@@ -554,7 +733,7 @@ mod tests {
         let auth = KeyPair::generate();
         let alice = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None,
             chain_id: "test".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -675,7 +854,7 @@ mod tests {
     fn test_slots_with_multiple_validators() {
         let (a, b) = (KeyPair::generate(), KeyPair::generate());
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000,
+            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None,
             chain_id: "multi".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(a.public_key.clone()), PubKey(b.public_key.clone())],
@@ -889,7 +1068,7 @@ mod tests {
         let alice = KeyPair::generate();
         let a = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: a, amount: 1000 }], message: "t".into(),
         };
@@ -901,3 +1080,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "ext_tests.rs"]
+mod ext_tests;
