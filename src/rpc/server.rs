@@ -10,6 +10,7 @@ use axum::{
 };
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -132,6 +133,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/rpc", axum::routing::post(rpc_handler))
         .route("/pq.js", get(pq_js))
         .route("/bin/blocks", get(bin_get_blocks).post(bin_submit_blocks))
+        .route("/metrics", get(metrics))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
@@ -220,7 +222,9 @@ async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
     let ip = st.limiter.client_ip(peer.ip(), &headers);
+    RPC_REQUESTS.fetch_add(1, Ordering::Relaxed);
     if !st.limiter.allow(ip) {
+        RPC_LIMITED.fetch_add(1, Ordering::Relaxed);
         return (StatusCode::TOO_MANY_REQUESTS, Json(RpcResponse::error(request.id, -32005, "Too many requests – please wait a moment"))).into_response();
     }
     let is_faucet = request.method == "faucet";
@@ -236,6 +240,28 @@ async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<
         st.limiter.faucet_used(ip, now);
     }
     Json(resp).into_response()
+}
+
+static RPC_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static RPC_LIMITED: AtomicU64 = AtomicU64::new(0);
+
+/// Prometheus metrics (GET /metrics) – public chain data only. RJ_METRICS=0 turns it off.
+async fn metrics(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !host_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    if matches!(std::env::var("RJ_METRICS").as_deref(), Ok("0") | Ok("false") | Ok("no")) {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    if !st.limiter.allow(st.limiter.client_ip(peer.ip(), &headers)) {
+        RPC_LIMITED.fetch_add(1, Ordering::Relaxed);
+        return (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+    }
+    let body = {
+        let n = st.node.lock().unwrap_or_else(|p| p.into_inner());
+        super::handlers::metrics_text(&n, RPC_REQUESTS.load(Ordering::Relaxed), RPC_LIMITED.load(Ordering::Relaxed))
+    };
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 /// Binary block sync (speed step 2): same framing as blocks.bin, about half the size of JSON and

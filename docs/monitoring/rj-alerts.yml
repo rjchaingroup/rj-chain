@@ -1,0 +1,41 @@
+groups:
+  - name: rj-chain
+    rules:
+      - alert: RJNodeDown
+        expr: up{job="rj-chain"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "RJ node {{ $labels.instance }} is not answering" }
+      - alert: RJFinalityStalled
+        expr: rj_finality_lag_blocks > 20 and increase(rj_finalized_height[10m]) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "No new final block for 10 min on {{ $labels.instance }} (lag {{ $value }})" }
+      - alert: RJHeightDiverges
+        expr: max(rj_block_height) - min(rj_block_height) > 30
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Nodes differ by more than 30 blocks – a node is stuck or on a fork" }
+      - alert: RJNoPeers
+        expr: rj_peers == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.instance }} has no peers" }
+      - alert: RJSlashingEvidence
+        expr: rj_finality_evidence > 0
+        labels: { severity: critical }
+        annotations: { summary: "Conflicting validator votes stored on {{ $labels.instance }}" }
+      - alert: RJSupplyChanged
+        expr: changes(rj_total_supply_rjc[30m]) > 0 and on() max(rj_validator_weight_total) > 0
+        labels: { severity: info }
+        annotations: { summary: "Total supply changed (block reward, burn or slashing) – check rj-watch" }
+      - alert: RJMempoolFull
+        expr: rj_mempool_transactions > 5000
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Mempool above 5000 transactions on {{ $labels.instance }}" }
+      - alert: RJRateLimiting
+        expr: rate(rj_rpc_rate_limited_total[5m]) > 5
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Many refused RPC requests on {{ $labels.instance }} – possible flood" }

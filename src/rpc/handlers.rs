@@ -576,3 +576,72 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         _ => RpcResponse::error(id, -32601, "Method not found"),
     }
 }
+
+/// Prometheus text format (GET /metrics). Only public chain data – the same as getChainInfo.
+pub fn metrics_text(n: &Node, rpc_requests: u64, rpc_limited: u64) -> String {
+    use std::fmt::Write;
+    let c = &n.chain;
+    let head = c.latest_block();
+    let now = chrono::Utc::now().timestamp_millis();
+    let set = c.validators();
+    let me = n.public_key();
+    let mut o = String::with_capacity(4096);
+    let mut g = |name: &str, help: &str, kind: &str, v: String| {
+        let _ = writeln!(o, "# HELP rj_{name} {help}\n# TYPE rj_{name} {kind}\nrj_{name} {v}");
+    };
+    g("block_height", "Height of the newest block", "gauge", head.height.to_string());
+    if head.height > 0 {
+        g("head_age_seconds", "Seconds since the newest block was produced (blocks are only made when transactions wait)", "gauge", format!("{:.3}", (now - head.timestamp).max(0) as f64 / 1000.0));
+    }
+    g("finalized_height", "Height of the newest final block", "gauge", n.finality.finalized.height.to_string());
+    g("justified_height", "Height of the newest justified checkpoint", "gauge", n.finality.justified.height.to_string());
+    g("finality_lag_blocks", "Blocks between the head and the final block", "gauge", head.height.saturating_sub(n.finality.finalized.height).to_string());
+    g("finality_evidence", "Stored pairs of conflicting votes", "gauge", n.finality.evidence.len().to_string());
+    g("peers", "Known peers", "gauge", n.peers.len().to_string());
+    g("mempool_transactions", "Transactions waiting in the mempool", "gauge", n.mempool_txs.len().to_string());
+    g("mempool_records", "Records waiting in the mempool", "gauge", n.mempool_records.len().to_string());
+    g("transactions", "Transactions in the chain", "gauge", c.tx_index.len().to_string());
+    g("accounts", "Accounts with a balance", "gauge", c.balances.len().to_string());
+    g("total_supply_rjc", "Total RJC supply", "gauge", format!("{:.8}", c.total_supply() as f64 / 1e8));
+    g("tokens", "Tokens created", "gauge", c.tokens.len().to_string());
+    g("pools", "DEX pools", "gauge", c.x.pools.len().to_string());
+    g("multisig_wallets", "Multisig wallets", "gauge", c.x.wallets.len().to_string());
+    g("validators", "Validators in the current set", "gauge", set.len().to_string());
+    g("validator_weight_total", "Total weight of the current set (stake in RJC with proof of stake, 1 per validator otherwise)", "gauge",
+        if set.pos { format!("{:.8}", set.total() as f64 / 1e8) } else { set.total().to_string() });
+    g("is_validator", "1 if this node is in the current validator set", "gauge", (set.contains(me) as u8).to_string());
+    g("rpc_requests_total", "RPC requests since start", "counter", rpc_requests.to_string());
+    g("rpc_rate_limited_total", "RPC requests refused by the rate limit since start", "counter", rpc_limited.to_string());
+    let _ = writeln!(o, "# HELP rj_build_info Version and chain\n# TYPE rj_build_info gauge\nrj_build_info{{version=\"{}\",chain_id=\"{}\",consensus=\"{}\"}} 1",
+        env!("CARGO_PKG_VERSION"), prom_label(&c.genesis.chain_id), if set.pos { "pos" } else { "poa" });
+    // blocks per validator in the newest 1000 blocks (missed slots show up as a falling share)
+    let mut cnt: std::collections::HashMap<&[u8], u64> = set.members.iter().map(|(pk, _)| (pk.0.as_slice(), 0)).collect();
+    let mut last: std::collections::HashMap<&[u8], u64> = std::collections::HashMap::new();
+    for b in c.blocks.iter().rev().take(1000) {
+        if let Some(v) = cnt.get_mut(b.producer.as_slice()) {
+            *v += 1;
+            last.entry(b.producer.as_slice()).or_insert(b.height);
+        }
+    }
+    let _ = writeln!(o, "# HELP rj_validator_recent_blocks Blocks produced in the newest 1000 blocks\n# TYPE rj_validator_recent_blocks gauge");
+    for (pk, _) in &set.members {
+        let _ = writeln!(o, "rj_validator_recent_blocks{{validator=\"{}\"}} {}", short(&pk.0), cnt.get(pk.0.as_slice()).copied().unwrap_or(0));
+    }
+    let _ = writeln!(o, "# HELP rj_validator_weight Weight of each validator in the current set\n# TYPE rj_validator_weight gauge");
+    for (pk, w) in &set.members {
+        let v = if set.pos { format!("{:.8}", *w as f64 / 1e8) } else { w.to_string() };
+        let _ = writeln!(o, "rj_validator_weight{{validator=\"{}\"}} {}", short(&pk.0), v);
+    }
+    let _ = writeln!(o, "# HELP rj_validator_last_block Height of the newest block of each validator (in the newest 1000)\n# TYPE rj_validator_last_block gauge");
+    for (pk, _) in &set.members {
+        if let Some(h) = last.get(pk.0.as_slice()) {
+            let _ = writeln!(o, "rj_validator_last_block{{validator=\"{}\"}} {}", short(&pk.0), h);
+        }
+    }
+    o
+}
+
+/// label value: only safe characters (chain ids are short ASCII names)
+fn prom_label(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).take(64).collect()
+}

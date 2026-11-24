@@ -1,0 +1,11 @@
+# Prometheus scrape config for RJ Chain nodes (GET /metrics on the RPC port).
+# A node only answers for Host names that point to itself or are listed in RJ_CHAIN_HOSTS.
+global:
+  scrape_interval: 15s
+rule_files:
+  - rj-alerts.yml
+scrape_configs:
+  - job_name: rj-chain
+    static_configs:
+      - targets: ["127.0.0.1:8545"]          # add every validator / observer node
+        labels: { network: rj-testnet-2 }
