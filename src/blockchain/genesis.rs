@@ -53,6 +53,9 @@ pub struct GenesisStake {
     pub public_key: PubKey,
     #[serde(with = "crate::u64str")]
     pub amount: u64,
+    /// RANDAO commitment (generation 0) – required when `StakingConfig::randao` is on
+    #[serde(default)]
+    pub randao_commit: Option<Hash>,
 }
 
 /// Proof of stake parameters. The validator set is recomputed from the bonded stakes every
@@ -76,6 +79,10 @@ pub struct StakingConfig {
     /// New RJC per block for the producer (0 = fees only; tokenomics not decided yet)
     #[serde(default, with = "crate::u64str")]
     pub block_reward: u64,
+    /// Unpredictable producer schedule (consensus::randao): every block reveals the next value of
+    /// its producer's hash chain. Off for networks created before v0.7.
+    #[serde(default)]
+    pub randao: bool,
 }
 
 /// Validators with their weight (PoA: every authority weight 1; PoS: bonded stake)
@@ -114,6 +121,14 @@ impl ValidatorSet {
             return &self.members[slot.rem_euclid(n) as usize].0;
         }
         let h = hash_sha512(&bincode::serialize(&("RJ-SLOT-v1", slot)).unwrap());
+        self.pick(&h)
+    }
+    /// PoS with RANDAO: the pick also depends on the era's random seed
+    pub fn producer_for_slot_seeded(&self, slot: i64, seed: &Hash) -> &PubKey {
+        let h = hash_sha512(&bincode::serialize(&("RJ-SLOT-v2", seed, slot)).unwrap());
+        self.pick(&h)
+    }
+    fn pick(&self, h: &Hash) -> &PubKey {
         let mut r = u64::from_le_bytes(h[..8].try_into().unwrap()) % self.total().max(1);
         for (pk, w) in &self.members {
             if r < *w {

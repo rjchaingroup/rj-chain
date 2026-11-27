@@ -1,5 +1,5 @@
 //! Node: Kette + Speicher + Mempool + Blockproduktion
-use crate::blockchain::{Block, Blockchain, Record, Transaction};
+use crate::blockchain::{Block, Blockchain, Record, Transaction, TxAction};
 use crate::crypto::{public_key_to_address, KeyPair};
 use crate::storage::Store;
 use crate::consensus::finality::{self, Finality, Vote};
@@ -279,8 +279,42 @@ impl Node {
         Ok(h)
     }
 
+    /// RANDAO: a staking node commits to a new hash chain when it has none yet or when its chain is
+    /// nearly used up. Returns the commit transaction's hash if one was submitted.
+    pub fn maybe_randao_commit(&mut self) -> Option<Hash> {
+        use crate::consensus::randao::{commit, CHAIN_LEN, RECOMMIT_MARGIN};
+        if !self.chain.randao_on() {
+            return None;
+        }
+        let me = public_key_to_address(&self.key.public_key);
+        let s = self.chain.x.stakes.get(&me)?;
+        if s.jailed || s.bonded == 0 {
+            return None;
+        }
+        let generation = match s.randao {
+            Some(r) if r.used + RECOMMIT_MARGIN < CHAIN_LEN => return None,
+            Some(r) => r.generation.checked_add(1)?,
+            None => 0,
+        };
+        if self.mempool_txs.iter().any(|t| t.from == me && matches!(t.action, TxAction::RandaoCommit { .. })) {
+            return None; // already waiting for a block
+        }
+        let fee = self.chain.genesis.min_fee;
+        let pending: u64 = self.mempool_txs.iter().filter(|t| t.from == me).map(|t| t.rjc_spend().unwrap_or(0)).sum();
+        if self.chain.get_balance(&me) < pending.saturating_add(fee) {
+            return None;
+        }
+        let action = TxAction::RandaoCommit { generation, commit: commit(&self.key.secret_key, generation) };
+        let mut tx = Transaction::new_token(&self.chain.genesis.chain_id.clone(), me, me, action, fee, self.next_nonce(&me));
+        tx.sign(&self.key).ok()?;
+        let h = self.submit_transaction(tx).ok()?;
+        println!("🎲 RANDAO: committed to hash chain generation {}", generation);
+        Some(h)
+    }
+
     /// Erzeugt einen Block aus dem Mempool (falls etwas ansteht), speichert ihn und hängt ihn an
     pub fn produce_block(&mut self) -> Result<Option<Block>> {
+        self.maybe_randao_commit();
         if self.mempool_txs.is_empty() && self.mempool_records.is_empty() {
             return Ok(None);
         }
@@ -569,6 +603,38 @@ mod tests {
         let mut bad = Record::new("signal", "{}");
         bad.sign(&alice).unwrap();
         assert!(node.submit_record(bad).is_err());
+    }
+
+    #[test]
+    fn test_node_renews_its_randao_chain() {
+        use crate::blockchain::genesis::{GenesisStake, StakingConfig};
+        use crate::consensus::randao::{commit, reveal, CHAIN_LEN, RECOMMIT_MARGIN};
+        let v = KeyPair::generate();
+        let me = public_key_to_address(&v.public_key);
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1,
+            authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new(),
+            staking: Some(StakingConfig {
+                genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1000, randao_commit: Some(commit(&v.secret_key, 0)) }],
+                min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true,
+            }),
+        };
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), v.clone());
+        // plenty of reveals left → nothing to do, no block
+        assert!(node.maybe_randao_commit().is_none());
+        assert!(node.produce_block().unwrap().is_none());
+        // pretend the chain is nearly used up (state as after `u` valid reveals)
+        let u = CHAIN_LEN - RECOMMIT_MARGIN;
+        let st = node.chain.x.stakes.get_mut(&me).unwrap().randao.as_mut().unwrap();
+        st.used = u;
+        st.last = reveal(&v.secret_key, 0, u - 1).unwrap();
+        // the node commits to generation 1 by itself; the block carrying it still reveals from generation 0
+        let b = node.produce_block().unwrap().expect("block with the commit");
+        assert_eq!(b.randao_reveal, reveal(&v.secret_key, 0, u));
+        assert!(matches!(b.transactions[0].action, TxAction::RandaoCommit { generation: 1, .. }));
+        let st = node.chain.x.stakes[&me].randao.unwrap();
+        assert_eq!((st.generation, st.used, st.last), (1, 0, commit(&v.secret_key, 1)));
+        assert!(node.maybe_randao_commit().is_none(), "fresh chain – no second commit");
     }
 
     #[test]

@@ -100,7 +100,11 @@ mod bin {
             records: b.records.iter().map(|r| BinRecord { kind: r.kind.clone(), payload: r.payload.clone(), timestamp: r.timestamp, public_key: r.public_key.clone(), signature: r.signature.clone() }).collect(),
             producer: b.producer.clone(), hash: b.hash, signature: b.signature.clone(),
         };
-        let data = bincode::serialize(&bb).map_err(serr)?;
+        let mut data = bincode::serialize(&bb).map_err(serr)?;
+        // RANDAO reveal as a 64-byte trailer – blocks without one keep the old byte format
+        if let Some(r) = &b.randao_reveal {
+            data.extend_from_slice(r.as_bytes());
+        }
         let mut out = Vec::with_capacity(data.len() + 4);
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         out.extend_from_slice(&data);
@@ -108,11 +112,21 @@ mod bin {
     }
     pub fn decode(data: &[u8]) -> Result<Block> {
         let bb: BinBlock = bincode::deserialize(data).map_err(serr)?;
+        let used = bincode::serialized_size(&bb).map_err(serr)? as usize;
+        let randao_reveal = match data.len().checked_sub(used) {
+            Some(0) => None,
+            Some(64) => {
+                let mut a = [0u8; 64];
+                a.copy_from_slice(&data[used..]);
+                Some(Hash::new(a))
+            }
+            _ => return Err(RJError::StorageError("invalid block frame length".into())),
+        };
         Ok(Block {
             height: bb.height, timestamp: bb.timestamp, previous_hash: bb.previous_hash, transactions_root: bb.transactions_root, records_root: bb.records_root,
             transactions: bb.transactions.into_iter().map(tx_from).collect::<Result<Vec<_>>>()?,
             records: bb.records.into_iter().map(|r| Record { kind: r.kind, payload: r.payload, timestamp: r.timestamp, public_key: r.public_key, signature: r.signature }).collect(),
-            genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature,
+            genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature, randao_reveal,
         })
     }
 }

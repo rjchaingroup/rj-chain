@@ -172,7 +172,10 @@ fn main() {
 }
 
 /// Genesis aus den Argumenten bauen
-fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConfig, String> {
+/// `validators` = (public key, RANDAO commitment of generation 0). PoS networks use RANDAO, so
+/// every validator needs a commitment there.
+fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>)>) -> Result<GenesisConfig, String> {
+    let authorities: Vec<PubKey> = validators.iter().map(|v| v.0.clone()).collect();
     let mut allocations = Vec::new();
     for a in &g.alloc {
         let (addr, amount) = a.rsplit_once(':').ok_or_else(|| format!("--alloc expects ADDRESS:AMOUNT, got {}", a))?;
@@ -202,8 +205,11 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
             if amount < min_stake || g.max_validators == 0 || g.era_blocks == 0 || g.unbonding_secs < 0 {
                 return Err("PoS: stake below --min-stake or invalid parameters".into());
             }
+            if validators.iter().any(|v| v.1.is_none()) {
+                return Err("PoS: every validator.pub needs its RANDAO commitment (second line) – run `rj-chain keygen` with v0.7 or newer".into());
+            }
             Some(rj_chain::blockchain::genesis::StakingConfig {
-                genesis_stakes: authorities.iter().map(|a| rj_chain::blockchain::genesis::GenesisStake { public_key: a.clone(), amount }).collect(),
+                genesis_stakes: validators.iter().map(|v| rj_chain::blockchain::genesis::GenesisStake { public_key: v.0.clone(), amount, randao_commit: v.1 }).collect(),
                 min_stake,
                 max_validators: g.max_validators,
                 unbonding_secs: g.unbonding_secs,
@@ -211,6 +217,7 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
                 slash_pct: 50,
                 reporter_pct: 10,
                 block_reward: 0,
+                randao: true,
             })
         }
     };
@@ -229,9 +236,14 @@ fn genesis_from(g: &GenesisArgs, authorities: Vec<PubKey>) -> Result<GenesisConf
     })
 }
 
+/// Public key and RANDAO commitment (generation 0) of a key this program holds
+fn with_commit(k: &KeyPair) -> (PubKey, Option<rj_chain::Hash>) {
+    (PubKey(k.public_key.clone()), Some(rj_chain::consensus::randao::commit(&k.secret_key, 0)))
+}
+
 fn init(store: &Store, g: GenesisArgs) -> i32 {
     let key = KeyPair::generate();
-    let genesis = match genesis_from(&g, vec![PubKey(key.public_key.clone())]) {
+    let genesis = match genesis_from(&g, vec![with_commit(&key)]) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("❌ {}", e);
@@ -260,7 +272,7 @@ fn testnet(nodes: usize, out: PathBuf, g: GenesisArgs) -> i32 {
         return 2;
     }
     let keys: Vec<KeyPair> = (0..nodes).map(|_| KeyPair::generate()).collect();
-    let genesis = match genesis_from(&g, keys.iter().map(|k| PubKey(k.public_key.clone())).collect()) {
+    let genesis = match genesis_from(&g, keys.iter().map(with_commit).collect()) {
         Ok(x) => x,
         Err(e) => {
             eprintln!("❌ {}", e);
@@ -287,7 +299,9 @@ fn keygen(store: &Store) -> i32 {
         return 1;
     }
     let pubfile = store.dir().join("validator.pub");
-    if let Err(e) = std::fs::write(&pubfile, hex::encode(&key.public_key) + "\n") {
+    // line 1: public key, line 2: RANDAO commitment (generation 0) – both public
+    let commit = rj_chain::consensus::randao::commit(&key.secret_key, 0);
+    if let Err(e) = std::fs::write(&pubfile, format!("{}\n{}\n", hex::encode(&key.public_key), commit.to_hex())) {
         eprintln!("❌ {}: {}", pubfile.display(), e);
         return 1;
     }
@@ -298,16 +312,28 @@ fn keygen(store: &Store) -> i32 {
 }
 
 fn genesis_cmd(pubs: Vec<PathBuf>, out: PathBuf, g: GenesisArgs) -> i32 {
-    let mut keys = Vec::new();
+    let mut keys: Vec<(PubKey, Option<rj_chain::Hash>)> = Vec::new();
     for p in &pubs {
-        let k = std::fs::read_to_string(p).ok().and_then(|s| hex::decode(s.trim()).ok());
+        let text = std::fs::read_to_string(p).unwrap_or_default();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let k = lines.next().and_then(|l| hex::decode(l).ok());
+        let commit = match lines.next() {
+            None => None,
+            Some(l) => match rj_chain::Hash::from_hex(l) {
+                Some(h) => Some(h),
+                None => {
+                    eprintln!("❌ {}: second line is not a RANDAO commitment (64 bytes hex)", p.display());
+                    return 2;
+                }
+            },
+        };
         match k {
             Some(k) if k.len() == 1312 => {
-                if keys.iter().any(|x: &PubKey| x.0 == k) {
+                if keys.iter().any(|x| x.0 .0 == k) {
                     eprintln!("❌ {}: same key twice", p.display());
                     return 2;
                 }
-                keys.push(PubKey(k))
+                keys.push((PubKey(k), commit))
             }
             _ => {
                 eprintln!("❌ {}: not an ML-DSA-44 public key (1312 bytes hex)", p.display());

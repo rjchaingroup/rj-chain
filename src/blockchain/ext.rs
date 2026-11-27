@@ -84,6 +84,9 @@ pub struct StakeInfo {
     /// cold wallet that receives withdrawn stake (None = the staker itself)
     #[serde(with = "crate::hexaddr_opt", skip_serializing_if = "Option::is_none")]
     pub payout: Option<Address>,
+    /// RANDAO hash chain of this validator (None = never committed → cannot produce blocks)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub randao: Option<crate::consensus::randao::RandaoState>,
 }
 
 impl StakeInfo {
@@ -401,7 +404,7 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
                 return bad("Staking is not enabled on this network");
             }
             let mut s = l.x.stakes.get(&tx.from).cloned().unwrap_or(StakeInfo {
-                address: tx.from, public_key: tx.public_key.clone(), bonded: 0, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None,
+                address: tx.from, public_key: tx.public_key.clone(), bonded: 0, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None, randao: None,
             });
             if s.jailed {
                 return bad("This validator was slashed and cannot stake again");
@@ -462,6 +465,17 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
         TxAction::SlashBlocks { a, b } => {
             check_block_evidence(c, a, b)?;
             slash(c, l, &a.producer, &tx.from)?;
+        }
+        TxAction::RandaoCommit { generation, commit } => {
+            if !g.staking.as_ref().is_some_and(|s| s.randao) {
+                return bad("RANDAO is not enabled on this network");
+            }
+            let mut s = match l.x.stakes.get(&tx.from) { Some(s) => s.clone(), None => return bad("No stake for this address") };
+            if s.randao.is_some_and(|r| *generation <= r.generation) {
+                return bad("RANDAO generation must be higher than the current one");
+            }
+            s.randao = Some(crate::consensus::randao::RandaoState::new(*commit, *generation));
+            l.x.stakes.insert(tx.from, s);
         }
         TxAction::TransferMemo { .. } => {} // the RJC move itself (tx.amount) is done by the caller
         _ => return bad("not an ext action"),
@@ -578,7 +592,10 @@ fn slash(c: &Ctx, l: &mut Ledger, pk: &[u8], reporter: &Address) -> Result<()> {
 /// (ties: smaller address first), at most max_validators. None = nobody qualifies (keep the old).
 pub fn compute_set(g: &GenesisConfig, stakes: &HashMap<Address, StakeInfo>) -> Option<ValidatorSet> {
     let cfg = g.staking.as_ref()?;
-    let mut c: Vec<&StakeInfo> = stakes.values().filter(|s| !s.jailed && !s.inactive && s.bonded >= cfg.min_stake).collect();
+    // with RANDAO only validators that can reveal (committed, chain not used up) may produce
+    let mut c: Vec<&StakeInfo> = stakes.values()
+        .filter(|s| !s.jailed && !s.inactive && s.bonded >= cfg.min_stake && (!cfg.randao || s.randao.is_some_and(|r| r.usable())))
+        .collect();
     c.sort_by(|a, b| b.bonded.cmp(&a.bonded).then(a.address.cmp(&b.address)));
     c.truncate(cfg.max_validators as usize);
     if c.is_empty() {

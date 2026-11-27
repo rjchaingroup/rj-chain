@@ -41,8 +41,8 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
     let users: Vec<KeyPair> = (0..3).map(|_| KeyPair::generate()).collect();
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "fuzz".into(), timestamp: T0,
-        staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(val.public_key.clone()), amount: 1_000_000 }],
-            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0 }),
+        staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(val.public_key.clone()), amount: 1_000_000, randao_commit: None }],
+            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
         message: "fuzz".into(),

@@ -25,6 +25,8 @@ real testnet-2 data).
 ```bash
 # on every validator machine (server, home PC, 4th operator …)
 rj-chain --data /var/lib/rj-chain/node keygen          # → validator.pub (share only this file)
+# validator.pub has two public lines: the ML-DSA key and the RANDAO commitment (generation 0).
+# PoS genesis needs both – files from keygen before v0.7 have only the key: run keygen again.
 
 # coordinator: collect the validator.pub files
 rj-chain genesis --chain-id rj-testnet-3 --block-time 2 \
@@ -43,6 +45,16 @@ rj-chain --data /var/lib/rj-chain/node run --peer https://<seed> …
 ```
 
 Tested locally (4 validators, separate folders): blocks and finality from the first transaction.
+
+## Unpredictable producers (RANDAO, since v0.7)
+
+Every PoS block carries `randao_reveal`, the next value of its producer's SHA-512 hash chain
+(`src/consensus/randao.rs`). The producers of an era are drawn from the mix of all reveals up to the
+end of the previous era, so they are known at most one era in advance (before: forever). A reveal is
+unique, so a producer cannot grind; it can only skip its block (at most one bit of influence).
+Nodes commit to a new chain by themselves (`randao_commit` transaction) before 100,000 reveals are
+used up; this needs the validator key to hold a little RJC for the fee. A staker without a commitment
+is not selected as a producer. Tested: unit tests, 4 local validators over 3 eras including a restart.
 
 ## Switch and rollback
 

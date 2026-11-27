@@ -154,6 +154,12 @@ pub enum TxAction {
     /// RJC transfer (`amount` to `to`) with a short note – e.g. the destination address for a
     /// bridge deposit or an exchange's deposit reference
     TransferMemo { memo: String },
+    /// RANDAO: the staker (`to` = sender) commits to a new hash chain for its block reveals.
+    /// `generation` must be higher than the current one, so a revealed chain is never reused.
+    RandaoCommit {
+        generation: u32,
+        commit: Hash,
+    },
 }
 
 pub const MAX_MEMO: usize = 128;
@@ -307,6 +313,7 @@ impl TxAction {
             TxAction::SlashVotes { .. } => "slash_votes",
             TxAction::SlashBlocks { .. } => "slash_blocks",
             TxAction::TransferMemo { .. } => "transfer_memo",
+            TxAction::RandaoCommit { .. } => "randao_commit",
         }
     }
     /// Actions added with rj-testnet-3 (multisig, DEX, owner change, staking)
@@ -703,11 +710,12 @@ impl Transaction {
                     return bad("Invalid payout address");
                 }
             }
+            TxAction::RandaoCommit { .. } => {}
             TxAction::Withdraw | TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. } => {}
             _ => unreachable!(),
         }
         if matches!(self.action, TxAction::PoolAdd { .. } | TxAction::PoolRemove { .. } | TxAction::Swap { .. }
-            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw) && self.to != self.from {
+            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw | TxAction::RandaoCommit { .. }) && self.to != self.from {
             return bad("'to' must be the sender");
         }
         Ok(())

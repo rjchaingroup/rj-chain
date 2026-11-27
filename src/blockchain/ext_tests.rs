@@ -32,11 +32,16 @@ fn full_of(c: &Blockchain) -> Ledger {
 }
 
 fn setup(pos: bool, n_vals: usize) -> S {
+    setup_with(pos, n_vals, false)
+}
+
+fn setup_with(pos: bool, n_vals: usize, randao: bool) -> S {
     let vals: Vec<KeyPair> = (0..n_vals).map(|_| KeyPair::generate()).collect();
     let users: Vec<KeyPair> = (0..4).map(|_| KeyPair::generate()).collect();
     let staking = pos.then(|| StakingConfig {
-        genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000 }).collect(),
-        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0,
+        genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000,
+            randao_commit: randao.then(|| crate::consensus::randao::commit(&v.secret_key, 0)) }).collect(),
+        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao,
     });
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
@@ -81,9 +86,9 @@ impl S {
         assert_eq!(res.is_ok(), full_res.is_ok(), "touched and full state disagree on validity: {:?} vs {:?}", res, full_res);
         if res.is_ok() {
             self.full = full;
-            // era processing (inactive flags) happens outside apply_tx – take it from the chain
+            // era processing (inactive flags) and RANDAO reveals happen outside apply_tx – take them from the chain
             for (a, st) in &self.chain.x.stakes {
-                if let Some(f) = self.full.x.stakes.get_mut(a) { f.inactive = st.inactive; }
+                if let Some(f) = self.full.x.stakes.get_mut(a) { f.inactive = st.inactive; f.randao = st.randao; }
             }
             self.assert_same();
         }
@@ -648,8 +653,8 @@ fn supply_hard_cap_one_billion() {
         authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
         allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(),
         staking: Some(StakingConfig {
-            genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN }],
-            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward,
+            genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
+            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false,
         }),
     };
     // genesis above the cap is rejected (allocations + stakes)
@@ -697,4 +702,145 @@ fn stake_payout_cold_wallet() {
     assert_eq!(s.chain.get_balance(&addr(&cold)), c0 + 400_000);
     let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
     assert_eq!(again.x.stakes, s.chain.x.stakes);
+}
+
+// ---------- RANDAO (unpredictable producer schedule) ----------
+
+/// a block for the next slot, built by its producer, with the reveal replaced and re-signed
+fn block_with_reveal(s: &S, reveal: Option<Hash>) -> Block {
+    let (ts, v) = s.next_slot();
+    let mut b = s.chain.build_block(v, vec![], vec![], ts).unwrap();
+    b.randao_reveal = reveal;
+    crate::consensus::sign_block(&mut b, v).unwrap();
+    b
+}
+
+#[test]
+fn randao_every_block_must_reveal_the_next_chain_value() {
+    let mut s = setup_with(true, 3, true);
+    s.block(vec![]).unwrap();
+    // missing reveal
+    assert!(s.chain.apply_block(block_with_reveal(&s, None), false).is_err());
+    // a random value instead of the chain's next one
+    assert!(s.chain.apply_block(block_with_reveal(&s, Some(Hash::new([7u8; 64]))), false).is_err());
+    // the producer's last revealed value again (replay)
+    let v = s.next_slot().1.clone_keys_one();
+    let st = s.chain.x.stakes[&addr(&v)].randao.unwrap();
+    let replay = block_with_reveal(&s, Some(st.last));
+    assert!(s.chain.apply_block(replay, false).is_err());
+    // the value after the next one (skipping a step)
+    let skip = block_with_reveal(&s, crate::consensus::randao::reveal(&v.secret_key, st.generation, st.used + 1));
+    assert!(s.chain.apply_block(skip, false).is_err());
+    // the correct reveal still works afterwards
+    s.block(vec![]).unwrap();
+}
+
+#[test]
+fn randao_counts_reveals_and_mixes_them() {
+    let mut s = setup_with(true, 3, true);
+    let mix0 = s.chain.mixes[0];
+    for _ in 0..12 {
+        s.block(vec![]).unwrap();
+    }
+    assert_eq!(s.chain.mixes.len() as u64, s.chain.height() + 1);
+    let used: u32 = s.chain.x.stakes.values().map(|st| st.randao.unwrap().used).sum();
+    assert_eq!(used, 12, "one reveal per block");
+    // every block changes the mix
+    let distinct: std::collections::HashSet<_> = s.chain.mixes.iter().collect();
+    assert_eq!(distinct.len(), s.chain.mixes.len());
+    // the seed is fixed within an era (5 blocks) and taken from the end of the previous era
+    assert_eq!(s.chain.randao_seed(1), Some(mix0));
+    assert_eq!(s.chain.randao_seed(5), Some(mix0));
+    assert_eq!(s.chain.randao_seed(6), Some(s.chain.mixes[5]));
+    assert_eq!(s.chain.randao_seed(10), Some(s.chain.mixes[5]));
+    assert_eq!(s.chain.randao_seed(11), Some(s.chain.mixes[10]));
+    // a replay from the stored blocks reaches the same state
+    let r = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(r.mixes, s.chain.mixes);
+    assert_eq!(r.x.stakes, s.chain.x.stakes);
+}
+
+#[test]
+fn randao_recommit_needs_a_higher_generation() {
+    let mut s = setup_with(true, 3, true);
+    let v = s.vals[0].clone_keys_one();
+    let a = addr(&v);
+    let c1 = crate::consensus::randao::commit(&v.secret_key, 1);
+    // generation 0 again is refused (its chain values are partly public already)
+    let n = s.nonce(&v);
+    assert!(s.block(vec![t(&v, a, TxAction::RandaoCommit { generation: 0, commit: c1 }, 0, n)]).is_err());
+    // only the staker itself, `to` = sender
+    let u = s.users[0].clone_keys_one();
+    assert!(s.block(vec![t(&u, addr(&u), TxAction::RandaoCommit { generation: 1, commit: c1 }, 0, 0)]).is_err(), "no stake");
+    s.block(vec![t(&v, a, TxAction::RandaoCommit { generation: 1, commit: c1 }, 0, n)]).unwrap();
+    let st = s.chain.x.stakes[&a].randao.unwrap();
+    assert_eq!((st.generation, st.used, st.last), (1, 0, c1), "the new chain starts fresh, even if v produced this block");
+    // v keeps producing with generation 1
+    for _ in 0..8 {
+        s.block(vec![]).unwrap();
+    }
+    assert_eq!(s.chain.x.stakes[&a].randao.unwrap().generation, 1);
+}
+
+#[test]
+fn randao_staker_without_commitment_is_not_selected() {
+    let mut s = setup_with(true, 2, true);
+    let u = s.users[0].clone_keys_one();
+    let a = addr(&u);
+    s.block(vec![t(&u, a, TxAction::Stake { amount: 2_000_000 }, 0, 0)]).unwrap();
+    while s.chain.height() < 6 {
+        s.block(vec![]).unwrap();
+    }
+    assert!(!s.chain.validators_at(s.chain.height() + 1).contains(&u.public_key), "no commitment → not a producer");
+    let c0 = crate::consensus::randao::commit(&u.secret_key, 0);
+    s.block(vec![t(&u, a, TxAction::RandaoCommit { generation: 0, commit: c0 }, 0, 1)]).unwrap();
+    while s.chain.height() < 11 {
+        s.block(vec![]).unwrap();
+    }
+    assert!(s.chain.validators_at(s.chain.height() + 1).contains(&u.public_key), "committed → selected at the next era");
+    // and it can produce blocks with valid reveals (the harness needs its key)
+    s.vals.push(u.clone_keys_one());
+    for _ in 0..30 {
+        s.block(vec![]).unwrap();
+    }
+    assert!(s.chain.x.stakes[&a].randao.unwrap().used > 0, "the new validator produced blocks");
+}
+
+#[test]
+fn randao_off_networks_reject_reveals_and_genesis_needs_commitments() {
+    let mut s = setup_with(true, 3, false);
+    s.block(vec![]).unwrap();
+    assert!(s.chain.latest_block().randao_reveal.is_none());
+    assert!(s.chain.apply_block(block_with_reveal(&s, Some(Hash::new([1u8; 64]))), false).is_err());
+    // RANDAO on, but a genesis validator without commitment
+    let mut g = setup_with(true, 3, true).chain.genesis;
+    g.staking.as_mut().unwrap().genesis_stakes[1].randao_commit = None;
+    assert!(Blockchain::from_genesis(g).is_err());
+}
+
+trait CloneOne { fn clone_keys_one(&self) -> KeyPair; }
+impl CloneOne for KeyPair {
+    fn clone_keys_one(&self) -> KeyPair { KeyPair { public_key: self.public_key.clone(), secret_key: self.secret_key.clone() } }
+}
+
+#[test]
+fn randao_reveal_survives_storage_and_old_blocks_keep_their_bytes() {
+    let mut s = setup_with(true, 3, true);
+    s.block(vec![]).unwrap();
+    let b = s.chain.latest_block().clone();
+    assert!(b.randao_reveal.is_some());
+    let back = crate::storage::decode_blocks(&crate::storage::encode_blocks(std::slice::from_ref(&b)).unwrap(), 10).unwrap();
+    assert_eq!(back[0], b);
+    assert_eq!(back[0].hash, back[0].calculate_hash());
+    // JSON (RPC, submitBlocks) keeps it too
+    let j: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+    assert_eq!(j, b);
+    // a block without reveal: same frame as before v0.7, and the reveal is part of the hash
+    let mut old = b.clone();
+    old.randao_reveal = None;
+    let e_old = crate::storage::encode_blocks(std::slice::from_ref(&old)).unwrap();
+    let e_new = crate::storage::encode_blocks(std::slice::from_ref(&b)).unwrap();
+    assert_eq!(e_new.len(), e_old.len() + 64);
+    assert_ne!(old.calculate_hash(), b.hash);
+    assert!(!serde_json::to_string(&old).unwrap().contains("randao"));
 }

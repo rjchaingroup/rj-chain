@@ -23,6 +23,9 @@ pub struct Block {
     /// Signatur des Producers über `hash` (leer bei Block 0)
     #[serde(with = "crate::hexbytes")]
     pub signature: Vec<u8>,
+    /// RANDAO: next value of the producer's hash chain (networks with `staking.randao` only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub randao_reveal: Option<Hash>,
 }
 
 /// Merkle-Root über eine Liste von Hashes (leere Liste -> Null-Hash)
@@ -59,6 +62,7 @@ impl Block {
             producer: Vec::new(),
             hash: Hash::zero(),
             signature: Vec::new(),
+            randao_reveal: None,
         };
         block.hash = block.calculate_hash();
         block
@@ -77,6 +81,7 @@ impl Block {
             producer: Vec::new(),
             hash: Hash::zero(),
             signature: Vec::new(),
+            randao_reveal: None,
         };
         block.hash = block.calculate_hash();
         block
@@ -84,6 +89,22 @@ impl Block {
 
     /// Hash über alle Kopfdaten inkl. Producer (Signatur ausgenommen)
     pub fn calculate_hash(&self) -> Hash {
+        if let Some(r) = &self.randao_reveal {
+            let data = bincode::serialize(&(
+                "RJ-BLOCK-v2",
+                self.height,
+                self.timestamp,
+                &self.previous_hash,
+                &self.transactions_root,
+                &self.records_root,
+                self.genesis.as_ref().map(|g| g.hash()),
+                &self.producer,
+                r,
+            ))
+            .unwrap();
+            return hash_sha512(&data);
+        }
+        // without a reveal exactly as before v0.7 (existing chains keep their hashes)
         let data = bincode::serialize(&(
             "RJ-BLOCK-v1",
             self.height,

@@ -86,6 +86,8 @@ pub struct Blockchain {
     pub x: ExtState,
     /// validator sets: (first height they verify, set) – ascending, never empty
     pub vsets: Vec<(u64, ValidatorSet)>,
+    /// RANDAO mix after each block (index = height; [0] = before block 1)
+    pub mixes: Vec<Hash>,
     pub genesis: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
@@ -116,16 +118,21 @@ impl Blockchain {
                 || st.era_blocks == 0 || st.max_validators == 0 || st.unbonding_secs < 0 || st.slash_pct > 100 || st.reporter_pct > 100 {
                 return Err(RJError::ConsensusError("Invalid staking config (stakes must match authorities, ≥ min_stake)".into()));
             }
+            if st.randao && st.genesis_stakes.iter().any(|s| s.randao_commit.is_none()) {
+                return Err(RJError::ConsensusError("RANDAO is on: every genesis validator needs a randao_commit".into()));
+            }
             for gs in &st.genesis_stakes {
                 total = total.checked_add(gs.amount).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
                 let addr = public_key_to_address(&gs.public_key.0);
-                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None });
+                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None,
+                    randao: if st.randao { gs.randao_commit.map(|c| crate::consensus::randao::RandaoState::new(c, 0)) } else { None } });
             }
         }
         if total > crate::units::MAX_SUPPLY {
             return Err(RJError::InvalidBlock("Genesis supply exceeds the hard cap of 1,000,000,000 RJC".into()));
         }
         let genesis = Block::genesis(&cfg);
+        let mix0 = crate::consensus::randao::initial_mix(&genesis.hash);
         Ok(Blockchain {
             blocks: vec![genesis],
             balances,
@@ -135,6 +142,7 @@ impl Blockchain {
             htlcs: HashMap::new(),
             x,
             vsets: vec![(1, cfg.initial_validators())],
+            mixes: vec![mix0],
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
@@ -275,6 +283,7 @@ impl Blockchain {
                 if let Some(p) = l.x.stakes.get(&tx.from).and_then(|s| s.payout) { bal(l, p); }
             }
             TxAction::StakePayout { .. } => stake(l, tx.to),
+            TxAction::RandaoCommit { .. } => stake(l, tx.from),
             TxAction::SlashVotes { a, .. } => stake(l, public_key_to_address(&a.validator)),
             TxAction::SlashBlocks { a, .. } => stake(l, public_key_to_address(&a.producer)),
             _ => {}
@@ -313,7 +322,30 @@ impl Blockchain {
     }
     /// Who may produce the block at `height` with this timestamp
     pub fn producer_for(&self, height: u64, timestamp: i64) -> &[u8] {
-        &self.validators_at(height).producer_for_slot(self.genesis.slot(timestamp)).0
+        let set = self.validators_at(height);
+        let slot = self.genesis.slot(timestamp);
+        match self.randao_seed(height) {
+            Some(seed) => &set.producer_for_slot_seeded(slot, &seed).0,
+            None => &set.producer_for_slot(slot).0,
+        }
+    }
+    pub fn randao_on(&self) -> bool {
+        self.genesis.staking.as_ref().is_some_and(|s| s.randao)
+    }
+    /// Seed for the producers of the era containing `height`: the mix after the previous era's
+    /// last block (None = RANDAO off). Known at most one era in advance.
+    pub fn randao_seed(&self, height: u64) -> Option<Hash> {
+        let era = self.genesis.staking.as_ref().filter(|s| s.randao)?.era_blocks;
+        let start = height.saturating_sub(1) / era * era;
+        Some(*self.mixes.get(start as usize).unwrap_or_else(|| self.mixes.last().unwrap()))
+    }
+    /// The reveal this key must put into its next block (None = RANDAO off, no stake or chain used up)
+    pub fn randao_reveal_for(&self, keypair: &KeyPair) -> Option<Hash> {
+        if !self.randao_on() {
+            return None;
+        }
+        let r = self.x.stakes.get(&public_key_to_address(&keypair.public_key))?.randao?;
+        crate::consensus::randao::reveal(&keypair.secret_key, r.generation, r.used)
     }
     /// Is this key a validator now or in the previous set (finality votes may still arrive)
     pub fn is_recent_validator(&self, pk: &[u8]) -> bool {
@@ -589,6 +621,19 @@ impl Blockchain {
             }
         }
         let producer_addr = public_key_to_address(&block.producer);
+        // RANDAO: the block must carry the next value of its producer's hash chain
+        let randao_before = if self.randao_on() {
+            let st = self.x.stakes.get(&producer_addr).and_then(|s| s.randao).filter(|r| r.usable());
+            match (st, &block.randao_reveal) {
+                (Some(st), Some(r)) if crate::consensus::randao::verify(&st.last, r) => Some(st),
+                _ => return Err(RJError::ConsensusError("Missing or invalid RANDAO reveal".into())),
+            }
+        } else {
+            if block.randao_reveal.is_some() {
+                return Err(RJError::InvalidBlock("RANDAO reveal on a network without RANDAO".into()));
+            }
+            None
+        };
         let mut l = self.simulate(&block.transactions, &producer_addr, block.height, block.timestamp)?;
         // PoS block reward (0 unless the genesis sets one)
         let reward = self.genesis.staking.as_ref().map_or(0, |s| s.block_reward);
@@ -608,6 +653,18 @@ impl Blockchain {
         self.token_balances.extend(l.token_balances);
         self.htlcs.extend(l.htlcs);
         self.x.merge(l.x);
+        // RANDAO: advance the producer's chain – unless the block itself committed a new generation
+        let mut mix = *self.mixes.last().unwrap();
+        if let (Some(before), Some(r)) = (randao_before, block.randao_reveal) {
+            if let Some(s) = self.x.stakes.get_mut(&producer_addr) {
+                if let Some(cur) = s.randao.as_mut().filter(|c| c.generation == before.generation) {
+                    cur.last = r;
+                    cur.used = before.used + 1;
+                }
+            }
+            mix = crate::consensus::randao::mix(&mix, &r);
+        }
+        self.mixes.push(mix);
         for (i, h) in tx_hashes.into_iter().enumerate() {
             self.tx_index.insert(h, (block.height, i));
         }
@@ -709,6 +766,7 @@ impl Blockchain {
         let prev = self.latest_block();
         let ts = timestamp.max(prev.timestamp);
         let mut block = Block::new(prev.height + 1, ts, prev.hash, transactions, records);
+        block.randao_reveal = self.randao_reveal_for(keypair);
         consensus::sign_block(&mut block, keypair)?;
         Ok(block)
     }
