@@ -133,6 +133,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/pq.js", get(pq_js))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
+        .route("/whitepaper", get(|h: HeaderMap| async move { download(h, "RJ-Chain-Whitepaper.pdf".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
         .with_state(AppState { node, limiter: limiter.clone() });
@@ -201,6 +202,7 @@ async fn download(headers: HeaderMap, rel: String) -> Response {
         "zip" => "application/zip",
         "json" => "application/json",
         "gz" => "application/gzip",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
     let name = if rel.ends_with("SHA256SUMS") { "text/plain; charset=utf-8" } else { ct };

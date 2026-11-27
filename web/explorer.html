@@ -175,6 +175,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     <a href="#/tokens" data-p="tokens">Tokens</a>
     <a href="#/wallet" data-p="wallet">Wallet</a>
     <a href="#/about" data-p="about">About</a>
+    <a href="/whitepaper" target="_blank" rel="noopener">White Paper</a>
   </nav>
 </header>
 
@@ -610,7 +611,9 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   // ---------- Tokens ----------
   function tokens() {
     Promise.all([loadTokDec(), rpc('getChainInfo')]).then(function (r) {
-      var list = r[0], ci = r[1];
+      var ci = r[1];
+      // Test token from the security check on rj-testnet-2 (name is an HTML payload), hidden from the list.
+      var list = r[0].filter(function (t) { return !(ci.chainId === 'rj-testnet-2' && t.symbol === 'XSS'); });
       var rows = list.map(function (t) {
         return '<tr><td>' + tokLink(t.symbol) + '</td><td>' + esc(t.name) + '</td><td class="num">' + tokv(t.supply, t.decimals) + '</td><td class="num">' + fmt(t.holders) + '</td><td class="hide-s">' + aLink(rjA(t.owner)) + '</td><td>' + blkLink(t.created_height) + '</td></tr>';
       }).join('');
