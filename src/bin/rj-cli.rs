@@ -264,6 +264,16 @@ enum Commands {
         #[arg(long, default_value = "0.0001")]
         fee: String,
     },
+    /// Set the cold wallet that receives withdrawn stake. First time: run it with the validator
+    /// wallet. Later only the payout wallet can change it: run with --wallet <payout> --staker <validator address>
+    StakePayout {
+        payout: String,
+        /// validator (staker) address – only needed when the payout wallet changes it
+        #[arg(long)]
+        staker: Option<String>,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
 }
 
 fn parse_addrs(s: &str) -> Result<Vec<[u8; 32]>, String> {
@@ -299,7 +309,7 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
     let is_ext = matches!(cli.command, Commands::TokenSetOwner { .. } | Commands::MultisigCreate { .. } | Commands::Multisig { .. }
         | Commands::MultisigPay { .. } | Commands::MultisigMint { .. } | Commands::MultisigOwners { .. } | Commands::MultisigApprove { .. }
         | Commands::MultisigCancel { .. } | Commands::Pools | Commands::PoolAdd { .. } | Commands::PoolRemove { .. } | Commands::Swap { .. }
-        | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. });
+        | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. } | Commands::StakePayout { .. });
     if !is_ext {
         return None;
     }
@@ -440,6 +450,13 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
             Commands::Withdraw { fee } => {
                 let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::Withdraw, fee_of(fee)?).await?;
                 println!("💸 Withdraw sent");
+                tx_line(&v);
+            }
+            Commands::StakePayout { payout, staker, fee } => {
+                let payout = string_to_address(payout.trim()).ok_or("invalid payout address")?;
+                let to = match staker { Some(s) => string_to_address(s.trim()).ok_or("invalid staker address")?, None => me };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), to, TxAction::StakePayout { payout }, fee_of(fee)?).await?;
+                println!("🧊 Payout address set to {} (withdrawn stake goes there)", address_to_string(&payout));
                 tx_line(&v);
             }
             _ => unreachable!(),

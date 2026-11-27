@@ -137,8 +137,16 @@ pub enum TxAction {
         #[serde(with = "crate::u64str")]
         amount: u64,
     },
-    /// Staking: pay out all unbonded RJC whose unbonding period is over
+    /// Staking: pay out all unbonded RJC whose unbonding period is over (to the payout address
+    /// if one is set, otherwise to the staker)
     Withdraw,
+    /// Staking: where withdrawn stake goes (a cold wallet). `to` = the staker. The first time it is
+    /// set by the staker itself; after that ONLY the current payout address can change it – so a
+    /// stolen validator (hot) key can never redirect the stake.
+    StakePayout {
+        #[serde(with = "crate::hexaddr")]
+        payout: Address,
+    },
     /// Proof that a validator signed two conflicting finality votes → its stake is slashed
     SlashVotes { a: Box<crate::consensus::finality::Vote>, b: Box<crate::consensus::finality::Vote> },
     /// Proof that a validator signed two different blocks for the same slot → slashed
@@ -295,6 +303,7 @@ impl TxAction {
             TxAction::Stake { .. } => "stake",
             TxAction::Unstake { .. } => "unstake",
             TxAction::Withdraw => "withdraw",
+            TxAction::StakePayout { .. } => "stake_payout",
             TxAction::SlashVotes { .. } => "slash_votes",
             TxAction::SlashBlocks { .. } => "slash_blocks",
             TxAction::TransferMemo { .. } => "transfer_memo",
@@ -687,6 +696,11 @@ impl Transaction {
             TxAction::Stake { amount } | TxAction::Unstake { amount } => {
                 if !amt_ok(*amount) {
                     return bad("Amount must be > 0");
+                }
+            }
+            TxAction::StakePayout { payout } => {
+                if *payout == [0u8; 32] {
+                    return bad("Invalid payout address");
                 }
             }
             TxAction::Withdraw | TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. } => {}

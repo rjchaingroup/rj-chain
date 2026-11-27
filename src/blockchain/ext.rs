@@ -81,6 +81,9 @@ pub struct StakeInfo {
     /// produced no block in an era where it should have produced many → left out of the set
     /// until it sends a Stake transaction again (no slashing – it may just have been offline)
     pub inactive: bool,
+    /// cold wallet that receives withdrawn stake (None = the staker itself)
+    #[serde(with = "crate::hexaddr_opt", skip_serializing_if = "Option::is_none")]
+    pub payout: Option<Address>,
 }
 
 impl StakeInfo {
@@ -398,7 +401,7 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
                 return bad("Staking is not enabled on this network");
             }
             let mut s = l.x.stakes.get(&tx.from).cloned().unwrap_or(StakeInfo {
-                address: tx.from, public_key: tx.public_key.clone(), bonded: 0, unbonding: vec![], jailed: false, slashed: 0, inactive: false,
+                address: tx.from, public_key: tx.public_key.clone(), bonded: 0, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None,
             });
             if s.jailed {
                 return bad("This validator was slashed and cannot stake again");
@@ -436,8 +439,21 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
                 return bad("Nothing to withdraw yet");
             }
             s.unbonding.retain(|u| u.1 > c.time);
-            credit(l, "RJC", &tx.from, ready)?;
+            let to = s.payout.unwrap_or(tx.from);
+            credit(l, "RJC", &to, ready)?;
             l.x.stakes.insert(tx.from, s);
+        }
+        TxAction::StakePayout { payout } => {
+            if g.staking.is_none() {
+                return bad("Staking is not enabled on this network");
+            }
+            let mut s = match l.x.stakes.get(&tx.to) { Some(s) => s.clone(), None => return bad("No stake for this address") };
+            let allowed = match s.payout { None => tx.from == tx.to, Some(p) => tx.from == p };
+            if !allowed {
+                return bad("Only the current payout address may change it (or the staker, the first time)");
+            }
+            s.payout = Some(*payout);
+            l.x.stakes.insert(tx.to, s);
         }
         TxAction::SlashVotes { a, b } => {
             check_vote_evidence(c, a, b)?;

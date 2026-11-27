@@ -82,6 +82,10 @@ enum Cmd {
         /// Expected genesis hash (protects against a wrong or tampered file)
         #[arg(long)]
         expect_hash: Option<String>,
+        /// Trusted checkpoint HEIGHT:HASH of a final block (from the release / peers.txt) –
+        /// protects against long-range attacks; a chain with another block there is refused
+        #[arg(long)]
+        checkpoint: Option<String>,
     },
     /// Start the node
     Run {
@@ -101,6 +105,9 @@ enum Cmd {
         /// RJC per faucet payout
         #[arg(long, default_value = "1000")]
         faucet_amount: String,
+        /// Trusted checkpoint HEIGHT:HASH (saved to checkpoint.txt in the data folder)
+        #[arg(long, env = "RJ_CHECKPOINT")]
+        checkpoint: Option<String>,
     },
     /// Validator key ceremony, step 1 (on the validator's own machine): create the node key in
     /// --data and write its public key to validator.pub – only that file is shared
@@ -148,8 +155,14 @@ fn main() {
     let code = match cli.cmd {
         Cmd::Init { g } => init(&Store::open(&cli.data), g),
         Cmd::Testnet { nodes, out, g } => testnet(nodes, out, g),
-        Cmd::Join { genesis, expect_hash } => join(&Store::open(&cli.data), genesis, expect_hash),
-        Cmd::Run { rpc, peer, advertise, faucet_wallet, faucet_amount } => run(Store::open(&cli.data), rpc, peer, advertise, faucet_wallet, faucet_amount),
+        Cmd::Join { genesis, expect_hash, checkpoint } => join(&Store::open(&cli.data), genesis, expect_hash, checkpoint),
+        Cmd::Run { rpc, peer, advertise, faucet_wallet, faucet_amount, checkpoint } => {
+            let store = Store::open(&cli.data);
+            match save_checkpoint(&store, checkpoint.as_deref()) {
+                Ok(()) => run(store, rpc, peer, advertise, faucet_wallet, faucet_amount),
+                Err(e) => { eprintln!("❌ {}", e); 2 }
+            }
+        }
         Cmd::Keygen => keygen(&Store::open(&cli.data)),
         Cmd::Genesis { validator_pub, out, g } => genesis_cmd(validator_pub, out, g),
         Cmd::Verify => verify(Store::open(&cli.data)),
@@ -333,7 +346,16 @@ fn genesis_cmd(pubs: Vec<PathBuf>, out: PathBuf, g: GenesisArgs) -> i32 {
     0
 }
 
-fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
+/// Validates and stores a checkpoint given on the command line (None = keep the existing file)
+fn save_checkpoint(store: &Store, cp: Option<&str>) -> Result<(), String> {
+    let Some(cp) = cp.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(()) };
+    let (h, x) = rj_chain::node::parse_checkpoint(cp).ok_or("--checkpoint expects HEIGHT:HASH (hash = 128 hex characters)")?;
+    store.write_small("checkpoint.txt", &format!("{}:{}", h, x.to_hex())).map_err(|e| e.to_string())?;
+    println!("🔖 Trusted checkpoint: block {} = {}…", h, &x.to_hex()[..16]);
+    Ok(())
+}
+
+fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>, checkpoint: Option<String>) -> i32 {
     let g: GenesisConfig = match std::fs::read_to_string(&genesis)
         .map_err(|e| e.to_string())
         .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
@@ -365,6 +387,10 @@ fn join(store: &Store, genesis: PathBuf, expect_hash: Option<String>) -> i32 {
     } else {
         store.init(&g, &KeyPair::generate()).map(|_| false)
     };
+    if let Err(e) = res.as_ref().map_err(|e| e.to_string()).and_then(|_| save_checkpoint(store, checkpoint.as_deref())) {
+        eprintln!("❌ {}", e);
+        return 1;
+    }
     match res {
         Ok(is_validator) => {
             println!("✅ {} node created in {} – network {}", if is_validator { "Validator" } else { "Observer" }, store.dir().display(), g.chain_id);

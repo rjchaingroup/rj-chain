@@ -143,6 +143,17 @@ pub mod hexbytes {
 }
 
 /// Serde-Helfer für 32-Byte-Adressen (JSON: Hex-String).
+/// Serialize-only helper for an optional address (RPC output)
+pub mod hexaddr_opt {
+    use serde::Serializer;
+    pub fn serialize<S: Serializer>(v: &Option<[u8; 32]>, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match v {
+            Some(a) => crate::hexaddr::serialize(a, s),
+            None => s.serialize_none(),
+        }
+    }
+}
+
 pub mod hexaddr {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -227,6 +238,8 @@ pub mod hexaddrs {
 pub mod units {
     pub const DECIMALS: u32 = 8;
     pub const COIN: u64 = 100_000_000;
+    /// Hard cap: there can never be more than 1,000,000,000 RJC (genesis + all block rewards).
+    pub const MAX_SUPPLY: u64 = 1_000_000_000 * COIN;
 
     /// "12.5" -> 1_250_000_000; höchstens 8 Nachkommastellen, kein Überlauf
     pub fn parse_rjc(s: &str) -> Option<u64> {

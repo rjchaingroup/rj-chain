@@ -636,3 +636,65 @@ fn multisig_reference_is_unique() {
     // executed → never again
     assert!(s.block(vec![t(&a, w, pay("tron:burn:1"), 1, 4)]).is_err());
 }
+
+#[test]
+fn supply_hard_cap_one_billion() {
+    use crate::units::{COIN, MAX_SUPPLY};
+    assert_eq!(MAX_SUPPLY, 1_000_000_000 * COIN);
+    let v = KeyPair::generate();
+    let u = KeyPair::generate();
+    let mk = |alloc: u64, reward: u64| GenesisConfig {
+        decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "cap".into(), timestamp: T0,
+        authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
+        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(),
+        staking: Some(StakingConfig {
+            genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN }],
+            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward,
+        }),
+    };
+    // genesis above the cap is rejected (allocations + stakes)
+    assert!(Blockchain::from_genesis(mk(MAX_SUPPLY, 0)).is_err());
+    // exactly at the cap is fine
+    let mut c = Blockchain::from_genesis(mk(MAX_SUPPLY - 1_000 * COIN - 3 * COIN, 2 * COIN)).unwrap();
+    assert_eq!(c.total_supply(), MAX_SUPPLY - 3 * COIN);
+    // block rewards stop before the cap is crossed
+    for _ in 0..4 {
+        let mut ts = c.latest_block().timestamp + 1;
+        while c.producer_for(c.height() + 1, ts).to_vec() != v.public_key { ts += 1; }
+        let b = c.build_block(&v, vec![], vec![], ts).unwrap();
+        c.apply_block(b, true).unwrap();
+        assert!(c.total_supply() <= MAX_SUPPLY);
+    }
+    assert_eq!(c.total_supply(), MAX_SUPPLY - COIN, "one reward of 2 RJC fits, the next would cross the cap");
+}
+
+#[test]
+fn stake_payout_cold_wallet() {
+    let mut s = setup(true, 2);
+    let k = |i: usize, s: &S| KeyPair { public_key: s.users[i].public_key.clone(), secret_key: s.users[i].secret_key.clone() };
+    let (hot, cold, thief) = (k(0, &s), k(2, &s), k(3, &s));
+    // no stake yet → no payout
+    assert!(s.block(vec![t(&hot, addr(&hot), TxAction::StakePayout { payout: addr(&cold) }, 1, 0)]).is_err());
+    s.block(vec![t(&hot, addr(&hot), TxAction::Stake { amount: 400_000 }, 1, 0)]).unwrap(); // below min_stake: candidate only
+    // first time: the staker sets it
+    s.block(vec![t(&hot, addr(&hot), TxAction::StakePayout { payout: addr(&cold) }, 1, 1)]).unwrap();
+    assert_eq!(s.chain.x.stakes[&addr(&hot)].payout, Some(addr(&cold)));
+    // a stolen hot key cannot redirect it any more, nor can anybody else
+    assert!(s.block(vec![t(&hot, addr(&hot), TxAction::StakePayout { payout: addr(&thief) }, 1, 2)]).is_err());
+    assert!(s.block(vec![t(&thief, addr(&hot), TxAction::StakePayout { payout: addr(&thief) }, 1, 0)]).is_err());
+    // the payout wallet itself may change it
+    s.block(vec![t(&cold, addr(&hot), TxAction::StakePayout { payout: addr(&cold) }, 1, 0)]).unwrap();
+    // withdraw pays the cold wallet, the hot key only pays fees
+    s.block(vec![t(&hot, addr(&hot), TxAction::Unstake { amount: 400_000 }, 1, 2)]).unwrap();
+    while s.time() < s.chain.x.stakes[&addr(&hot)].unbonding[0].1 {
+        let n = s.nonce(&s.users[1]);
+        let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
+        s.block(vec![x]).unwrap();
+    }
+    let (h0, c0) = (s.chain.get_balance(&addr(&hot)), s.chain.get_balance(&addr(&cold)));
+    s.block(vec![t(&hot, addr(&hot), TxAction::Withdraw, 1, 3)]).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&hot)), h0 - 1);
+    assert_eq!(s.chain.get_balance(&addr(&cold)), c0 + 400_000);
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.x.stakes, s.chain.x.stakes);
+}

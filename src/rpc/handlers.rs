@@ -220,6 +220,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "headTimestamp": head.timestamp,
                 "genesisHash": c.blocks[0].hash.to_hex(),
                 "totalSupply": c.total_supply().to_string(),
+                "maxSupply": crate::units::MAX_SUPPLY.to_string(),
                 "decimals": c.genesis.decimals,
                 "symbol": "RJC",
                 "blockTime": c.genesis.block_time,

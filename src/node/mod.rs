@@ -58,6 +58,21 @@ pub struct Node {
     /// Slashing protection: newest slot this node signed a block for (kept on disk in
     /// signed_slot.txt) – never sign two blocks for one slot, even after a fork switch or restart
     signed_slot: i64,
+    /// Trusted checkpoint (height, block hash) from the network's release / peers.txt – protects a
+    /// new node against long-range attacks (old validator keys signing an alternative history):
+    /// a chain whose block at this height has another hash is never accepted. File checkpoint.txt.
+    pub checkpoint: Option<(u64, Hash)>,
+}
+
+/// "HEIGHT:HASH" → (height, hash)
+pub fn parse_checkpoint(s: &str) -> Option<(u64, Hash)> {
+    let (h, x) = s.trim().split_once(':')?;
+    Some((h.trim().parse().ok()?, Hash::from_hex(x.trim())?))
+}
+
+/// Does this chain agree with the checkpoint (a shorter chain agrees – it is still syncing)
+pub fn matches_checkpoint(cp: Option<(u64, Hash)>, chain: &Blockchain) -> bool {
+    cp.map_or(true, |(h, x)| chain.blocks.get(h as usize).map_or(true, |b| b.hash == x))
 }
 
 fn load_signed_slot(store: &Store, chain: &Blockchain, me: &[u8]) -> i64 {
@@ -90,13 +105,20 @@ impl Node {
             eprintln!("⚠️  The final block {} is above the stored chain (height {}) – the missing blocks are fetched from peers", finality.finalized.height, chain.height());
         }
         let signed_slot = load_signed_slot(&store, &chain, &key.public_key);
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot }, truncated))
+        let checkpoint = match std::fs::read_to_string(store.dir().join("checkpoint.txt")) {
+            Err(_) => None,
+            Ok(s) => Some(parse_checkpoint(&s).ok_or_else(|| RJError::StorageError("checkpoint.txt: expected HEIGHT:HASH".into()))?),
+        };
+        if !matches_checkpoint(checkpoint, &chain) {
+            return Err(RJError::ConsensusError("The stored chain contradicts the trusted checkpoint (checkpoint.txt) – delete the blocks and sync again".into()));
+        }
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot, checkpoint }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
         let finality = Finality::load(&chain, None).expect("in-memory finality");
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot: -1 }
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot: -1, checkpoint: None }
     }
 
     pub fn public_key(&self) -> &[u8] {
@@ -308,6 +330,11 @@ impl Node {
 
     /// Block von einem anderen Node: vollständig prüfen, anhängen, speichern
     pub fn apply_remote_block(&mut self, block: Block) -> Result<()> {
+        if let Some((h, x)) = self.checkpoint {
+            if block.height == h && block.hash != x {
+                return Err(RJError::ConsensusError(format!("Block {} contradicts the trusted checkpoint", h)));
+            }
+        }
         self.chain.apply_block(block.clone(), true)?;
         if let Some(store) = &self.store {
             store.append_block(&block)?;
@@ -322,6 +349,9 @@ impl Node {
     pub fn adopt_chain(&mut self, new_chain: Blockchain) -> Result<usize> {
         if new_chain.genesis != self.chain.genesis {
             return Err(RJError::ConsensusError("different genesis".into()));
+        }
+        if !matches_checkpoint(self.checkpoint, &new_chain) {
+            return Err(RJError::ConsensusError("candidate chain contradicts the trusted checkpoint".into()));
         }
         if self.finality.score(&new_chain).is_none() {
             return Err(RJError::ConsensusError("candidate chain would revert a final block".into()));
@@ -359,6 +389,9 @@ impl Node {
     /// Fork choice: never a chain that reverts our final block; then the chain with the newer
     /// justified block; then the longer chain (tie-break: smaller head hash)
     pub fn prefers(&self, cand: &Blockchain) -> bool {
+        if !matches_checkpoint(self.checkpoint, cand) {
+            return false;
+        }
         let (Some(c), Some(m)) = (self.finality.score(cand), self.finality.score(&self.chain)) else { return false };
         c > m || (c == m && crate::blockchain::chain::is_better_chain(cand.height(), &cand.latest_block().hash, self.chain.height(), &self.chain.latest_block().hash))
     }
@@ -536,6 +569,44 @@ mod tests {
         let mut bad = Record::new("signal", "{}");
         bad.sign(&alice).unwrap();
         assert!(node.submit_record(bad).is_err());
+    }
+
+    #[test]
+    fn test_checkpoint_blocks_other_history() {
+        let auth = KeyPair::generate();
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "cp".into(),
+            timestamp: 1_700_000_000, authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
+            allocations: vec![], message: String::new(),
+        };
+        // two histories signed by the same (old) validator key
+        let mut real = Blockchain::from_genesis(cfg.clone()).unwrap();
+        let mut fake = Blockchain::from_genesis(cfg.clone()).unwrap();
+        for ts in [1_700_000_010, 1_700_000_011] {
+            let b = real.build_block(&auth, vec![], vec![], ts).unwrap();
+            real.apply_block(b, false).unwrap();
+        }
+        for ts in [1_700_000_012, 1_700_000_013, 1_700_000_014] {
+            let b = fake.build_block(&auth, vec![], vec![], ts).unwrap();
+            fake.apply_block(b, false).unwrap();
+        }
+        let cp = parse_checkpoint(&format!("1:{}", real.blocks[1].hash.to_hex())).unwrap();
+        assert!(parse_checkpoint("1:zz").is_none() && parse_checkpoint("x").is_none());
+        // a fresh node with the checkpoint refuses the longer fake history, block by block and as a chain
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg.clone()).unwrap(), KeyPair::generate());
+        node.checkpoint = Some(cp);
+        assert!(!node.prefers(&fake));
+        assert!(node.apply_remote_block(fake.blocks[1].clone()).is_err());
+        let fake2 = Blockchain::replay(fake.genesis.clone(), fake.blocks[1..].to_vec()).unwrap();
+        assert!(node.adopt_chain(fake2).is_err());
+        // without the checkpoint the longer fake chain would win
+        let mut naive = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), KeyPair::generate());
+        assert!(naive.prefers(&fake));
+        // the real chain is accepted
+        node.apply_remote_block(real.blocks[1].clone()).unwrap();
+        node.apply_remote_block(real.blocks[2].clone()).unwrap();
+        assert_eq!(node.chain.height(), 2);
+        let _ = naive.adopt_chain(fake);
     }
 
     #[test]

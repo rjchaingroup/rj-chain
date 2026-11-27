@@ -119,11 +119,11 @@ impl Blockchain {
             for gs in &st.genesis_stakes {
                 total = total.checked_add(gs.amount).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
                 let addr = public_key_to_address(&gs.public_key.0);
-                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false });
+                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None });
             }
         }
-        if total > super::transaction::MAX_AMOUNT {
-            return Err(RJError::InvalidBlock("Genesis supply too large".into()));
+        if total > crate::units::MAX_SUPPLY {
+            return Err(RJError::InvalidBlock("Genesis supply exceeds the hard cap of 1,000,000,000 RJC".into()));
         }
         let genesis = Block::genesis(&cfg);
         Ok(Blockchain {
@@ -269,7 +269,12 @@ impl Blockchain {
                 let k = (symbol.clone(), tx.from);
                 if let Some(v) = diff.x.lp.get(&k).or_else(|| self.x.lp.get(&k)) { l.x.lp.insert(k, *v); }
             }
-            TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw => stake(l, tx.from),
+            TxAction::Stake { .. } | TxAction::Unstake { .. } => stake(l, tx.from),
+            TxAction::Withdraw => {
+                stake(l, tx.from);
+                if let Some(p) = l.x.stakes.get(&tx.from).and_then(|s| s.payout) { bal(l, p); }
+            }
+            TxAction::StakePayout { .. } => stake(l, tx.to),
             TxAction::SlashVotes { a, .. } => stake(l, public_key_to_address(&a.validator)),
             TxAction::SlashBlocks { a, .. } => stake(l, public_key_to_address(&a.producer)),
             _ => {}
@@ -589,7 +594,7 @@ impl Blockchain {
         let reward = self.genesis.staking.as_ref().map_or(0, |s| s.block_reward);
         if reward > 0 {
             let b = l.balances.get(&producer_addr).or_else(|| self.balances.get(&producer_addr)).copied().unwrap_or(0);
-            let nb = b.checked_add(reward).filter(|_| self.total_supply().saturating_add(reward) <= super::transaction::MAX_AMOUNT);
+            let nb = b.checked_add(reward).filter(|_| self.total_supply().saturating_add(reward) <= crate::units::MAX_SUPPLY);
             if let Some(nb) = nb {
                 l.balances.insert(producer_addr, nb);
             }
