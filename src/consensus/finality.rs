@@ -466,7 +466,7 @@ mod tests {
     fn net(n: usize, block_time: u64) -> Net {
         let keys: Vec<KeyPair> = (0..n).map(|_| KeyPair::generate()).collect();
         let g = GenesisConfig {
-            decimals: 8, block_time, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "fin".into(), timestamp: 1000,
+            decimals: 8, block_time, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], chain_id: "fin".into(), timestamp: 1000,
             authorities: keys.iter().map(|k| PubKey(k.public_key.clone())).collect(),
             record_writers: vec![], allocations: vec![], message: String::new(),
         };

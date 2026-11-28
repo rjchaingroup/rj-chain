@@ -31,7 +31,7 @@ fn micro() {
     let auth = KeyPair::generate();
     let senders: Vec<KeyPair> = (0..2000).map(|_| KeyPair::generate()).collect();
     let cfg = GenesisConfig {
-        decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 100, staking: None, chain_id: "bench".into(), timestamp: 1,
+        decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 100, staking: None, vesting: vec![], chain_id: "bench".into(), timestamp: 1,
         authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
         allocations: senders.iter().map(|k| Allocation { address: public_key_to_address(&k.public_key), amount: 1_000_000 }).collect(),
         message: String::new(),

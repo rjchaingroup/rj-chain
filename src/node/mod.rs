@@ -517,7 +517,7 @@ mod tests {
         let alice_addr = public_key_to_address(&alice.public_key);
         let mallory_addr = public_key_to_address(&mallory.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 1000, staking: None,
+            decimals: 8, block_time: 1, min_fee: 1, token_create_fee: 1000, staking: None, vesting: vec![],
             chain_id: "t".into(), timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: alice_addr, amount: 1000 }],
@@ -554,7 +554,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![],
             chain_id: "t".into(),
             timestamp: 1,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -613,7 +613,7 @@ mod tests {
         let me = public_key_to_address(&v.public_key);
         let cfg = GenesisConfig {
             decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, chain_id: "t".into(), timestamp: 1,
-            authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new(),
+            authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new(), vesting: vec![],
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1000, randao_commit: Some(commit(&v.secret_key, 0)) }],
                 min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true,
@@ -641,7 +641,7 @@ mod tests {
     fn test_checkpoint_blocks_other_history() {
         let auth = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, chain_id: "cp".into(),
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], chain_id: "cp".into(),
             timestamp: 1_700_000_000, authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![], message: String::new(),
         };
@@ -681,7 +681,7 @@ mod tests {
         let alice = KeyPair::generate();
         let alice_addr = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![],
             chain_id: "f".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],

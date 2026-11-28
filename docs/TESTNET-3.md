@@ -56,6 +56,24 @@ Nodes commit to a new chain by themselves (`randao_commit` transaction) before 1
 used up; this needs the validator key to hold a little RJC for the fee. A staker without a commitment
 is not selected as a producer. Tested: unit tests, 4 local validators over 3 eras including a restart.
 
+## Vesting (locked insider allocations, since v0.7)
+
+Founder, team and investor coins are locked by the protocol from genesis. The coordinator adds
+them with `--vest ADDRESS:AMOUNT:CLIFF_DAYS:DURATION_DAYS[:LABEL]` (repeatable), for example
+
+    rj-chain genesis … --vest RJ<founder>:250000000:365:1825:founder \
+                       --vest RJ<team>:100000000:365:1460:team \
+                       --vest RJ<investors>:100000000:365:1095:investors
+
+- The amount is added to the address's allocation and counts towards the 1 billion RJC cap.
+- Nothing is released before the cliff; after that the released part grows linearly from the
+  genesis time and reaches the full amount at the end (1-year cliff of 5 years → 20 % at the cliff).
+- Until released, the coins cannot leave the account in any way: no transfer, fee, stake, pool,
+  multisig or HTLC. Coins the address receives later are not locked.
+- Every node checks this in every block; the schedules are part of the genesis hash.
+- Public: `getVesting` lists all schedules with the amount still locked, `getAddressTxs`
+  shows `locked` and `vesting` for one address.
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

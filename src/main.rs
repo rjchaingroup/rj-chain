@@ -27,6 +27,11 @@ struct GenesisArgs {
     /// Initial balance in RJC, e.g. --alloc RJabc…:1000000 (repeatable)
     #[arg(long)]
     alloc: Vec<String>,
+    /// Locked allocation released over time, from the genesis time:
+    /// --vest ADDRESS:AMOUNT:CLIFF_DAYS:DURATION_DAYS[:LABEL], e.g. RJabc…:250000000:365:1825:founder
+    /// (repeatable; the amount is added to the address's allocation)
+    #[arg(long)]
+    vest: Vec<String>,
     /// Wallet file whose key may also write records (repeatable)
     #[arg(long)]
     writer_wallet: Vec<PathBuf>,
@@ -183,6 +188,25 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
         let amount = parse_rjc(amount).ok_or_else(|| format!("invalid amount in {}", a))?;
         allocations.push(Allocation { address, amount });
     }
+    let timestamp = chrono::Utc::now().timestamp();
+    let mut vesting = Vec::new();
+    for v in &g.vest {
+        let p: Vec<&str> = v.splitn(5, ':').collect();
+        if p.len() < 4 {
+            return Err(format!("--vest expects ADDRESS:AMOUNT:CLIFF_DAYS:DURATION_DAYS[:LABEL], got {}", v));
+        }
+        let address = string_to_address(p[0]).ok_or_else(|| format!("invalid address in {}", v))?;
+        let amount = parse_rjc(p[1]).ok_or_else(|| format!("invalid amount in {}", v))?;
+        let days = |x: &str| x.parse::<i64>().ok().filter(|d| (0..=36_500).contains(d)).map(|d| d * 86_400);
+        let cliff_secs = days(p[2]).ok_or_else(|| format!("invalid cliff days in {}", v))?;
+        let duration_secs = days(p[3]).ok_or_else(|| format!("invalid duration days in {}", v))?;
+        let s = rj_chain::blockchain::genesis::Vesting { address, amount, start: timestamp, cliff_secs, duration_secs, label: p.get(4).unwrap_or(&"").to_string() };
+        if !s.is_valid() {
+            return Err(format!("invalid vesting {} (amount > 0, duration > 0, cliff ≤ duration, label ≤ 32 bytes)", v));
+        }
+        allocations.push(Allocation { address, amount });
+        vesting.push(s);
+    }
     let mut record_writers = Vec::new();
     for w in &g.writer_wallet {
         let pk = std::fs::read_to_string(w)
@@ -227,12 +251,13 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
         min_fee,
         token_create_fee,
         chain_id: g.chain_id.clone(),
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp,
         authorities,
         record_writers,
         allocations,
         message: g.message.clone(),
         staking,
+        vesting,
     })
 }
 

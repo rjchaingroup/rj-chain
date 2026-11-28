@@ -90,6 +90,15 @@ fn short(pk: &[u8]) -> String {
     address_to_string(&public_key_to_address(pk))
 }
 
+fn vesting_json(v: &crate::blockchain::genesis::Vesting) -> Value {
+    let now = chrono::Utc::now().timestamp();
+    json!({
+        "address": address_to_string(&v.address), "label": v.label, "amount": v.amount.to_string(),
+        "locked": v.locked_at(now).to_string(), "start": v.start, "cliffEnd": v.start.saturating_add(v.cliff_secs),
+        "end": v.start.saturating_add(v.duration_secs),
+    })
+}
+
 pub fn block_summary(b: &Block) -> Value {
     json!({
         "height": b.height,
@@ -389,6 +398,8 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     "balance": n.chain.get_balance(&a).to_string(),
                     "nonce": n.chain.get_nonce(&a),
                     "genesisAllocation": genesis_alloc.to_string(),
+                    "locked": n.chain.genesis.locked_at(&a, chrono::Utc::now().timestamp()).to_string(),
+                    "vesting": n.chain.genesis.vesting.iter().filter(|v| v.address == a).map(vesting_json).collect::<Vec<_>>(),
                     "isAuthority": n.chain.genesis.authorities.iter().any(|k| public_key_to_address(&k.0) == a),
                     "isFaucet": n.faucet.as_ref().map_or(false, |f| f.address() == a),
                     "multisig": n.chain.x.wallets.get(&a),
@@ -430,6 +441,16 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             RpcResponse::success(id, json!({ "tokens": v }))
         }
         "getPeers" => RpcResponse::success(id, json!({ "peers": n.peer_share })),
+        // all vesting schedules of the genesis (insider allocations are public)
+        "getVesting" => {
+            let v = &n.chain.genesis.vesting;
+            let now = chrono::Utc::now().timestamp();
+            RpcResponse::success(id, json!({
+                "schedules": v.iter().map(vesting_json).collect::<Vec<_>>(),
+                "total": v.iter().map(|x| x.amount).sum::<u64>().to_string(),
+                "locked": v.iter().map(|x| x.locked_at(now)).sum::<u64>().to_string(),
+            }))
+        }
         "getValidators" => RpcResponse::success(id, json!({
             "validators": validators_json(&n.chain),
             "sets": n.chain.vsets.iter().rev().take(10).map(|(h, s)| json!({ "fromHeight": h, "members": s.len(), "totalWeight": s.total().to_string() })).collect::<Vec<_>>(),

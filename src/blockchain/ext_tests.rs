@@ -1,7 +1,7 @@
 //! Tests for multisig, DEX and staking (child module of chain → may use its private functions)
 use super::*;
 use crate::blockchain::ext::{header_hash, isqrt, swap_out, MIN_LIQUIDITY};
-use crate::blockchain::genesis::{Allocation, GenesisStake, PubKey, StakingConfig};
+use crate::blockchain::genesis::{Allocation, GenesisStake, PubKey, StakingConfig, Vesting};
 use crate::blockchain::transaction::{msig_address, BlockHeader, MAX_AMOUNT};
 use crate::consensus::finality::{Checkpoint, Vote};
 
@@ -46,7 +46,7 @@ fn setup_with(pos: bool, n_vals: usize, randao: bool) -> S {
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
         authorities: vals.iter().map(|v| PubKey(v.public_key.clone())).collect(), record_writers: vec![],
-        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(),
+        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(), vesting: vec![],
     };
     let chain = Blockchain::from_genesis(cfg).unwrap();
     let full = full_of(&chain);
@@ -76,7 +76,13 @@ impl S {
     }
     /// one block with these txs; also applies them to the full-state ledger and compares
     fn block(&mut self, txs: Vec<Transaction>) -> Result<()> {
-        let (ts, v) = self.next_slot();
+        let (ts, _) = self.next_slot();
+        self.block_at(txs, ts)
+    }
+    /// one block at timestamp `ts` (its slot must belong to one of `vals`)
+    fn block_at(&mut self, txs: Vec<Transaction>, ts: i64) -> Result<()> {
+        let pk = self.chain.producer_for(self.chain.height() + 1, ts).to_vec();
+        let v = self.vals.iter().find(|v| v.public_key == pk).expect("slot of a test validator");
         let b = self.chain.build_block(v, txs.clone(), vec![], ts)?;
         let paddr = addr(v);
         let mut full = self.full.clone();
@@ -432,7 +438,7 @@ fn poa_testnet2_rules_unchanged() {
     // the old networks: ext actions refused, producer round robin as before
     let auth: Vec<KeyPair> = (0..3).map(|_| KeyPair::generate()).collect();
     let cfg = GenesisConfig {
-        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, chain_id: "rj-testnet-2".into(), timestamp: T0,
+        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], chain_id: "rj-testnet-2".into(), timestamp: T0,
         authorities: auth.iter().map(|a| PubKey(a.public_key.clone())).collect(), record_writers: vec![], allocations: vec![], message: "t".into(),
     };
     let c = Blockchain::from_genesis(cfg.clone()).unwrap();
@@ -651,7 +657,7 @@ fn supply_hard_cap_one_billion() {
     let mk = |alloc: u64, reward: u64| GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "cap".into(), timestamp: T0,
         authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
-        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(),
+        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![],
         staking: Some(StakingConfig {
             genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
             min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false,
@@ -843,4 +849,137 @@ fn randao_reveal_survives_storage_and_old_blocks_keep_their_bytes() {
     assert_eq!(e_new.len(), e_old.len() + 64);
     assert_ne!(old.calculate_hash(), b.hash);
     assert!(!serde_json::to_string(&old).unwrap().contains("randao"));
+}
+
+// ---------- vesting ----------
+
+/// PoS network with one validator; `users[0]` has 60 of its 100 M locked from T0
+/// (cliff 100 s, fully released after 1000 s)
+fn setup_vesting() -> S {
+    let mut s = setup(true, 1);
+    let mut g = s.chain.genesis.clone();
+    g.vesting = vec![Vesting { address: addr(&s.users[0]), amount: 60_000_000, start: T0, cliff_secs: 100, duration_secs: 1000, label: "founder".into() }];
+    s.chain = Blockchain::from_genesis(g).unwrap();
+    s.full = full_of(&s.chain);
+    s
+}
+
+#[test]
+fn vesting_schedule_math() {
+    let y = 365 * 86_400;
+    let v = Vesting { address: [0u8; 32], amount: 250_000_000, start: 1000, cliff_secs: y, duration_secs: 5 * y, label: String::new() };
+    assert_eq!(v.locked_at(0), 250_000_000, "before the start everything is locked");
+    assert_eq!(v.locked_at(1000 + y - 1), 250_000_000, "nothing before the cliff");
+    assert_eq!(v.locked_at(1000 + y), 200_000_000, "20 % at the 1-year cliff of a 5-year schedule");
+    assert_eq!(v.locked_at(1000 + y * 5 / 2), 125_000_000, "half after 2.5 years");
+    assert_eq!(v.locked_at(1000 + 5 * y), 0);
+    assert_eq!(v.locked_at(i64::MAX), 0);
+    // the lock never grows
+    let mut prev = u64::MAX;
+    for t in (0..6 * y).step_by(86_400 * 7) {
+        let l = v.locked_at(t);
+        assert!(l <= prev);
+        prev = l;
+    }
+    let bad = |f: fn(&mut Vesting)| { let mut x = v.clone(); f(&mut x); !x.is_valid() };
+    assert!(v.is_valid());
+    assert!(bad(|x| x.amount = 0));
+    assert!(bad(|x| x.duration_secs = 0));
+    assert!(bad(|x| x.cliff_secs = x.duration_secs + 1));
+    assert!(bad(|x| x.cliff_secs = -1));
+    assert!(bad(|x| x.start = i64::MAX));
+    assert!(bad(|x| x.label = "x".repeat(33)));
+}
+
+#[test]
+fn vesting_locked_coins_cannot_be_spent_until_released() {
+    let mut s = setup_vesting();
+    let (a, b) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one());
+    let pay = |k: &KeyPair, amount: u64, nonce: u64| { let mut x = Transaction::new("test", addr(k), addr(&b), amount, 1, nonce); x.sign(k).unwrap(); x };
+    // 40 M are free: amount + fee may use exactly them
+    s.block_at(vec![pay(&a, 39_999_999, 0)], T0 + 1).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&a)), 60_000_000);
+    // not a single locked unit, not even for a fee
+    assert!(s.block_at(vec![pay(&a, 1, 1)], T0 + 2).is_err());
+    assert!(s.block_at(vec![pay(&a, 0, 1)], T0 + 2).is_err(), "fees cannot come from locked coins");
+    assert!(s.block_at(vec![pay(&a, 1, 1)], T0 + 99).is_err(), "still before the cliff");
+    // at the cliff 10 % of 60 M are released
+    assert!(s.block_at(vec![pay(&a, 6_000_000, 1)], T0 + 100).is_err(), "amount + fee is one too many");
+    s.block_at(vec![pay(&a, 5_999_999, 1)], T0 + 100).unwrap();
+    // halfway: 30 M released in total
+    s.block_at(vec![pay(&a, 23_999_999, 2)], T0 + 500).unwrap();
+    // one second later 60 000 more are released (60 M / 1000 s) – one unit more is refused
+    assert!(s.block_at(vec![pay(&a, 60_000, 3)], T0 + 501).is_err());
+    s.block_at(vec![pay(&a, 59_999, 3)], T0 + 501).unwrap();
+    // after the full duration everything is free
+    s.block_at(vec![pay(&a, 29_939_999, 4)], T0 + 1000).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&a)), 0);
+    assert_eq!(s.chain.genesis.locked_at(&addr(&a), T0 + 1000), 0);
+}
+
+#[test]
+fn vesting_received_coins_stay_free() {
+    let mut s = setup_vesting();
+    let (a, b) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one());
+    // a spends its free 40 M, then receives 5 M → those 5 M can be spent again despite the lock
+    let mut x = Transaction::new("test", addr(&a), addr(&b), 39_999_999, 1, 0);
+    x.sign(&a).unwrap();
+    s.block_at(vec![x], T0 + 1).unwrap();
+    let mut y = Transaction::new("test", addr(&b), addr(&a), 5_000_000, 1, 0);
+    y.sign(&b).unwrap();
+    s.block_at(vec![y], T0 + 2).unwrap();
+    let mut z = Transaction::new("test", addr(&a), addr(&b), 4_999_999, 1, 1);
+    z.sign(&a).unwrap();
+    s.block_at(vec![z], T0 + 3).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&a)), 60_000_000);
+}
+
+#[test]
+fn vesting_locked_coins_cannot_be_staked_pooled_or_locked_away() {
+    let mut s = setup_vesting();
+    let a = s.users[0].clone_keys_one();
+    let w = msig_address("test", &addr(&a), 0);
+    // stake: 40 M free → 50 M is refused, 39 M is fine
+    assert!(s.block_at(vec![t(&a, addr(&a), TxAction::Stake { amount: 50_000_000 }, 1, 0)], T0 + 1).is_err());
+    s.block_at(vec![t(&a, addr(&a), TxAction::Stake { amount: 39_000_000 }, 1, 0)], T0 + 1).unwrap();
+    // HTLC: 999 999 free → 2 M refused, 500 000 fine (so the refusal is the lock, not the HTLC)
+    let bob = addr(&s.users[1]);
+    let h = |amount: u64| t(&a, bob, TxAction::HtlcLock { asset: "RJC".into(), amount, hashlock: vec![7u8; 32], timelock: T0 + 5000 }, 1, 1);
+    assert!(s.block_at(vec![h(2_000_000)], T0 + 2).is_err());
+    let ok = h(500_000);
+    s.block_at(vec![ok], T0 + 2).unwrap();
+    // multisig wallet funding: 499 998 free
+    let fund = |amount: u64, nonce: u64| { let mut f = Transaction::new("test", addr(&a), w, amount, 1, nonce); f.sign(&a).unwrap(); f };
+    assert!(s.block_at(vec![fund(2_000_000, 2)], T0 + 3).is_err());
+    s.block_at(vec![fund(400_000, 2)], T0 + 3).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&a)), 60_099_997);
+    // the mempool check uses the current time, long after T0 + 1000 → everything released there
+    assert!(s.chain.check_transaction(&fund(2_000_000, 3)).is_ok());
+}
+
+#[test]
+fn vesting_genesis_rules() {
+    let s = setup(true, 1);
+    let u = addr(&s.users[0]);
+    let mk = |amount: u64, cliff: i64, dur: i64| {
+        let mut g = s.chain.genesis.clone();
+        g.vesting = vec![Vesting { address: u, amount, start: T0, cliff_secs: cliff, duration_secs: dur, label: "team".into() }];
+        Blockchain::from_genesis(g)
+    };
+    assert!(mk(100_000_000, 10, 100).is_ok(), "the whole allocation may be locked");
+    assert!(mk(100_000_001, 10, 100).is_err(), "more than the allocation");
+    assert!(mk(10, 101, 100).is_err(), "cliff after the end");
+    assert!(mk(10, 0, 0).is_err(), "zero duration");
+    // two schedules on one address together must fit the allocation
+    let mut g = s.chain.genesis.clone();
+    let v = Vesting { address: u, amount: 60_000_000, start: T0, cliff_secs: 0, duration_secs: 100, label: String::new() };
+    g.vesting = vec![v.clone(), v];
+    assert!(Blockchain::from_genesis(g).is_err());
+    // an empty vesting list leaves the genesis hash unchanged (field left out of the hash)
+    let mut g = s.chain.genesis.clone();
+    g.vesting.clear();
+    let plain = bincode::serialize(&g).unwrap();
+    g.vesting.push(Vesting { address: u, amount: 1, start: T0, cliff_secs: 0, duration_secs: 1, label: String::new() });
+    assert_ne!(bincode::serialize(&g).unwrap(), plain);
+    assert!(serde_json::from_str::<GenesisConfig>(&serde_json::to_string(&g).unwrap()).unwrap() == g, "JSON round trip");
 }

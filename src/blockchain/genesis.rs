@@ -46,6 +46,51 @@ pub struct GenesisConfig {
     /// Omitted from the hash when None, so older genesis files keep their hash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staking: Option<StakingConfig>,
+    /// Locked insider allocations (founder, team, investors) released over time. The coins are
+    /// part of `allocations`; until released they cannot leave the account (no transfer, fee,
+    /// stake, pool or HTLC). Omitted from the hash when empty, so older genesis files keep their hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vesting: Vec<Vesting>,
+}
+
+/// Maximum vesting schedules in a genesis (each transaction checks all of them)
+pub const MAX_VESTING: usize = 256;
+
+/// One vesting schedule: nothing is released before `start + cliff_secs`; after that the released
+/// part grows linearly from `start` and reaches `amount` at `start + duration_secs`.
+/// Example "1-year cliff, 5-year vesting": cliff 1 year, duration 5 years → 20 % at the cliff.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Vesting {
+    #[serde(with = "crate::hexaddr")]
+    pub address: Address,
+    #[serde(with = "crate::u64str")]
+    pub amount: u64,
+    /// unix time the schedule starts (usually the genesis timestamp)
+    pub start: i64,
+    pub cliff_secs: i64,
+    pub duration_secs: i64,
+    /// public purpose, e.g. "founder", "team", "investors" (max. 32 bytes)
+    #[serde(default)]
+    pub label: String,
+}
+
+impl Vesting {
+    /// Part of `amount` that is still locked at `time`
+    pub fn locked_at(&self, time: i64) -> u64 {
+        let elapsed = time.saturating_sub(self.start);
+        if elapsed < self.cliff_secs {
+            return self.amount;
+        }
+        if elapsed >= self.duration_secs {
+            return 0;
+        }
+        let released = self.amount as u128 * elapsed as u128 / self.duration_secs as u128;
+        self.amount - released as u64
+    }
+    pub fn is_valid(&self) -> bool {
+        self.amount > 0 && self.duration_secs > 0 && self.cliff_secs >= 0 && self.cliff_secs <= self.duration_secs
+            && self.start.checked_add(self.duration_secs).is_some() && self.label.len() <= 32
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -170,6 +215,11 @@ impl GenesisConfig {
             None => ValidatorSet { members: self.authorities.iter().map(|a| (a.clone(), 1)).collect(), pos: false },
             Some(s) => ValidatorSet { members: s.genesis_stakes.iter().map(|g| (g.public_key.clone(), g.amount)).collect(), pos: true },
         }
+    }
+
+    /// RJC of `address` that is still locked at `time` (sum over its vesting schedules)
+    pub fn locked_at(&self, address: &Address, time: i64) -> u64 {
+        self.vesting.iter().filter(|v| v.address == *address).map(|v| v.locked_at(time)).sum()
     }
 
     pub fn may_write_records(&self, pk: &[u8]) -> bool {

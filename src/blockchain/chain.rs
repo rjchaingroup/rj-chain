@@ -106,6 +106,17 @@ impl Blockchain {
             let e = balances.entry(a.address).or_insert(0u64);
             *e += a.amount;
         }
+        if cfg.vesting.len() > super::genesis::MAX_VESTING || cfg.vesting.iter().any(|v| !v.is_valid()) {
+            return Err(RJError::ConsensusError("Invalid vesting schedule".into()));
+        }
+        let mut vested: HashMap<Address, u64> = HashMap::new();
+        for v in &cfg.vesting {
+            let e = vested.entry(v.address).or_insert(0);
+            *e = e.checked_add(v.amount).ok_or_else(|| RJError::ConsensusError("Vesting overflow".into()))?;
+        }
+        if vested.iter().any(|(a, v)| balances.get(a).copied().unwrap_or(0) < *v) {
+            return Err(RJError::ConsensusError("Vesting exceeds the allocation of its address".into()));
+        }
         let mut x = ExtState::default();
         if let Some(st) = &cfg.staking {
             // PoS: the starting validators are exactly the authorities, each with a stake
@@ -556,6 +567,16 @@ impl Blockchain {
             l.balances.insert(*producer_addr, p);
         }
         l.nonces.insert(tx.from, expected + 1);
+        // vesting: no account may fall below its still locked amount. Balances only shrink through
+        // a debit, and genesis starts every account at or above it, so checking the accounts this
+        // transaction touched is enough (the lock only ever gets smaller over time).
+        for v in &g.vesting {
+            if let Some(b) = l.balances.get(&v.address) {
+                if *b < g.locked_at(&v.address, time) {
+                    return bad("Locked by vesting: only released coins can be spent".into());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -796,7 +817,7 @@ mod tests {
         let auth = KeyPair::generate();
         let alice = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![],
             chain_id: "test".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -917,7 +938,7 @@ mod tests {
     fn test_slots_with_multiple_validators() {
         let (a, b) = (KeyPair::generate(), KeyPair::generate());
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None,
+            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![],
             chain_id: "multi".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(a.public_key.clone()), PubKey(b.public_key.clone())],
@@ -1131,7 +1152,7 @@ mod tests {
         let alice = KeyPair::generate();
         let a = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: a, amount: 1000 }], message: "t".into(),
         };

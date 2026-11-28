@@ -45,7 +45,7 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
             min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
-        message: "fuzz".into(),
+        message: "fuzz".into(), vesting: vec![],
     };
     (Blockchain::from_genesis(cfg).unwrap(), val, users)
 }
