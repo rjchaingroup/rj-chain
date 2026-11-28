@@ -135,8 +135,8 @@ impl Blockchain {
             for gs in &st.genesis_stakes {
                 total = total.checked_add(gs.amount).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
                 let addr = public_key_to_address(&gs.public_key.0);
-                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None,
-                    randao: if st.randao { gs.randao_commit.map(|c| crate::consensus::randao::RandaoState::new(c, 0)) } else { None } });
+                x.stakes.insert(addr, ext::StakeInfo { address: addr, public_key: gs.public_key.0.clone(), bonded: gs.amount,
+                    randao: if st.randao { gs.randao_commit.map(|c| crate::consensus::randao::RandaoState::new(c, 0)) } else { None }, ..Default::default() });
             }
         }
         if total > crate::units::MAX_SUPPLY {
@@ -228,6 +228,10 @@ impl Blockchain {
         if tx.action.is_ext() {
             self.touch_ext(diff, tx, &mut l);
         }
+        // the producer's stake: part of every fee goes to its delegators (ext::share_fee)
+        if !l.x.stakes.contains_key(producer_addr) {
+            if let Some(x) = diff.x.stakes.get(producer_addr).or_else(|| self.x.stakes.get(producer_addr)) { l.x.stakes.insert(*producer_addr, x.clone()); }
+        }
         l
     }
 
@@ -294,7 +298,12 @@ impl Blockchain {
                 if let Some(p) = l.x.stakes.get(&tx.from).and_then(|s| s.payout) { bal(l, p); }
             }
             TxAction::StakePayout { .. } => stake(l, tx.to),
-            TxAction::RandaoCommit { .. } => stake(l, tx.from),
+            TxAction::RandaoCommit { .. } | TxAction::SetCommission { .. } => stake(l, tx.from),
+            TxAction::Delegate { .. } | TxAction::Undelegate { .. } | TxAction::WithdrawDelegation => {
+                stake(l, tx.to);
+                let k = (tx.from, tx.to);
+                if let Some(d) = diff.x.delegations.get(&k).or_else(|| self.x.delegations.get(&k)) { l.x.delegations.insert(k, d.clone()); }
+            }
             TxAction::SlashVotes { a, .. } => stake(l, public_key_to_address(&a.validator)),
             TxAction::SlashBlocks { a, .. } => stake(l, public_key_to_address(&a.producer)),
             _ => {}
@@ -563,7 +572,8 @@ impl Blockchain {
             l.balances.insert(tx.to, to_bal);
         }
         if tx.fee > 0 {
-            let p = Self::add(l.balances.get(producer_addr).copied().unwrap_or(0), tx.fee)?;
+            let keep = ext::share_fee(c, l, producer_addr, tx.fee)?;
+            let p = Self::add(l.balances.get(producer_addr).copied().unwrap_or(0), keep)?;
             l.balances.insert(*producer_addr, p);
         }
         l.nonces.insert(tx.from, expected + 1);

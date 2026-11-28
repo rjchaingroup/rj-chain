@@ -274,6 +274,38 @@ enum Commands {
         #[arg(long, default_value = "0.0001")]
         fee: String,
     },
+    /// Delegate RJC to a validator without running a node: delegate RJabc… 500
+    Delegate {
+        validator: String,
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Start unbonding delegated RJC (withdraw after the unbonding period): undelegate RJabc… 500
+    Undelegate {
+        validator: String,
+        amount: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Pay out undelegated RJC whose unbonding period is over
+    WithdrawDelegation {
+        validator: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Validator: commission on the delegators' part of your fees in percent, e.g. set-commission 5
+    /// (a raise takes effect after the unbonding period)
+    SetCommission {
+        percent: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
+    /// Your delegations (or those of --address / to a validator)
+    Delegations {
+        #[arg(long)]
+        address: Option<String>,
+    },
 }
 
 fn parse_addrs(s: &str) -> Result<Vec<[u8; 32]>, String> {
@@ -309,11 +341,12 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
     let is_ext = matches!(cli.command, Commands::TokenSetOwner { .. } | Commands::MultisigCreate { .. } | Commands::Multisig { .. }
         | Commands::MultisigPay { .. } | Commands::MultisigMint { .. } | Commands::MultisigOwners { .. } | Commands::MultisigApprove { .. }
         | Commands::MultisigCancel { .. } | Commands::Pools | Commands::PoolAdd { .. } | Commands::PoolRemove { .. } | Commands::Swap { .. }
-        | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. } | Commands::StakePayout { .. });
+        | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. } | Commands::StakePayout { .. }
+        | Commands::Delegate { .. } | Commands::Undelegate { .. } | Commands::WithdrawDelegation { .. } | Commands::SetCommission { .. } | Commands::Delegations { .. });
     if !is_ext {
         return None;
     }
-    let needs_wallet = !matches!(cli.command, Commands::Multisig { .. } | Commands::Pools | Commands::Validators);
+    let needs_wallet = !matches!(cli.command, Commands::Multisig { .. } | Commands::Pools | Commands::Validators | Commands::Delegations { address: Some(_) });
     let kp = if needs_wallet {
         match load_wallet(&cli.wallet) { Some(k) => Some(k), None => return Some(Err(String::new())) }
     } else { None };
@@ -458,6 +491,36 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
                 let v = submit_token(rpc, kp.as_ref().unwrap(), to, TxAction::StakePayout { payout }, fee_of(fee)?).await?;
                 println!("🧊 Payout address set to {} (withdrawn stake goes there)", address_to_string(&payout));
                 tx_line(&v);
+            }
+            Commands::Delegate { validator, amount, fee } | Commands::Undelegate { validator, amount, fee } => {
+                let to = string_to_address(validator.trim()).ok_or("invalid validator address")?;
+                let amt = parse_rjc(amount).filter(|v| *v > 0).ok_or("invalid amount")?;
+                let del = matches!(cli.command, Commands::Delegate { .. });
+                let action = if del { TxAction::Delegate { amount: amt } } else { TxAction::Undelegate { amount: amt } };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), to, action, fee_of(fee)?).await?;
+                println!("{} {} RJC {} {}", if del { "🤝 Delegated" } else { "⏳ Unbonding" }, amount, if del { "to" } else { "from" }, validator.trim());
+                tx_line(&v);
+            }
+            Commands::WithdrawDelegation { validator, fee } => {
+                let to = string_to_address(validator.trim()).ok_or("invalid validator address")?;
+                let v = submit_token(rpc, kp.as_ref().unwrap(), to, TxAction::WithdrawDelegation, fee_of(fee)?).await?;
+                println!("💸 Withdrawal of undelegated RJC sent");
+                tx_line(&v);
+            }
+            Commands::SetCommission { percent, fee } => {
+                let p: f64 = percent.trim().trim_end_matches('%').parse().map_err(|_| "invalid percent")?;
+                if !(0.0..=100.0).contains(&p) {
+                    return Err("commission must be 0–100 %".into());
+                }
+                let bps = (p * 100.0).round() as u16;
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::SetCommission { bps }, fee_of(fee)?).await?;
+                println!("📊 Commission {} % sent (a raise takes effect after the unbonding period)", p);
+                tx_line(&v);
+            }
+            Commands::Delegations { address } => {
+                let a = match address { Some(a) => a.trim().to_string(), None => address_to_string(&me) };
+                let v = call(rpc, "getDelegations", json!({ "address": a })).await?;
+                print(&v);
             }
             _ => unreachable!(),
         }

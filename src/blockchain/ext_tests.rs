@@ -112,6 +112,9 @@ impl S {
         assert_eq!(nzt(&self.chain.x.lp), nzt(&self.full.x.lp));
         assert_eq!(self.chain.x.stakes, self.full.x.stakes);
         assert_eq!(self.chain.x.refs, self.full.x.refs);
+        let nzd = |m: &HashMap<(Address, Address), crate::blockchain::ext::Delegation>| m.iter()
+            .filter(|(_, d)| d.shares > 0 || !d.unbonding.is_empty()).map(|(k, d)| (*k, d.clone())).collect::<HashMap<_, _>>();
+        assert_eq!(nzd(&self.chain.x.delegations), nzd(&self.full.x.delegations), "delegations differ");
     }
     fn time(&self) -> i64 {
         self.chain.latest_block().timestamp
@@ -473,6 +476,7 @@ fn random_ext_transactions_keep_state_consistent() {
     let owners: Vec<Address> = ks.iter().take(3).map(addr).collect();
     s.block(vec![t(&ks[0], addr(&ks[0]), TxAction::MultisigCreate { owners: owners.clone(), threshold: 2 }, 10, 3)]).unwrap();
     let w = msig_address("test", &addr(&ks[0]), 3);
+    let v0 = addr(&s.vals[0]);
     let rjc0 = s.chain.total_supply();
     let tt = |c: &Blockchain| c.token_balances.iter().filter(|((x, _), _)| x == "TT").map(|(_, v)| *v).sum::<u64>() + c.x.pools.get("TT").map_or(0, |p| p.token);
     let tt0 = tt(&s.chain);
@@ -488,7 +492,12 @@ fn random_ext_transactions_keep_state_consistent() {
             let me = addr(k);
             let n = s.chain.get_nonce(&me);
             let amt = 1 + next(3_000_000);
-            let action = match next(11) {
+            let target = if next(2) == 0 { v0 } else { addr(&ks[(i + 1) % 4]) };
+            let action = match next(15) {
+                11 => TxAction::Delegate { amount: amt },
+                12 => TxAction::Undelegate { amount: 1 + next(amt) },
+                13 => TxAction::WithdrawDelegation,
+                14 => TxAction::SetCommission { bps: next(3000) as u16 },
                 0 => TxAction::Swap { symbol: "TT".into(), sell_rjc: next(2) == 0, amount_in: amt, min_out: 0, deadline: i64::MAX },
                 1 => TxAction::PoolAdd { symbol: "TT".into(), rjc: amt, token_max: amt * 2, min_shares: 0, deadline: i64::MAX },
                 2 => TxAction::PoolRemove { symbol: "TT".into(), shares: 1 + next(2_000_000), min_rjc: 0, min_token: 0, deadline: i64::MAX },
@@ -504,10 +513,12 @@ fn random_ext_transactions_keep_state_consistent() {
             let to = match &action {
                 TxAction::MultisigPropose { .. } | TxAction::MultisigApprove { .. } => w,
                 TxAction::TokenTransfer { .. } => addr(&ks[(i + 1) % 4]),
+                TxAction::Delegate { .. } | TxAction::Undelegate { .. } | TxAction::WithdrawDelegation => target,
                 _ => me,
             };
             if matches!(action, TxAction::MultisigPropose { .. }) { props.push(msig_proposal_id("test", &me, n)); }
-            txs.push(t(k, to, action, 1, n));
+            // larger fees so the producer's delegators get a measurable part
+            txs.push(t(k, to, action, 1 + next(5_000), n));
         }
         // whole block first; if it is invalid, the txs one by one (valid ones get in)
         if s.block(txs.clone()).is_ok() { ok += txs.len(); continue; }
@@ -519,12 +530,15 @@ fn random_ext_transactions_keep_state_consistent() {
         }
     }
     assert!(ok > 60, "enough valid transactions ({})", ok);
+    assert!(s.chain.x.delegations.values().any(|d| d.shares > 0), "some delegations happened");
     // TokenMint through the wallet is refused (owner is ks[0], not the wallet) → supply constant
     assert_eq!(s.chain.total_supply(), rjc0);
     assert_eq!(tt(&s.chain), tt0);
     let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
     assert_eq!(again.latest_block().hash, s.chain.latest_block().hash);
     assert_eq!(again.x.pools, s.chain.x.pools);
+    assert_eq!(again.x.stakes, s.chain.x.stakes);
+    assert_eq!(again.x.delegations, s.chain.x.delegations);
 }
 
 #[test]
@@ -982,4 +996,128 @@ fn vesting_genesis_rules() {
     g.vesting.push(Vesting { address: u, amount: 1, start: T0, cliff_secs: 0, duration_secs: 1, label: String::new() });
     assert_ne!(bincode::serialize(&g).unwrap(), plain);
     assert!(serde_json::from_str::<GenesisConfig>(&serde_json::to_string(&g).unwrap()).unwrap() == g, "JSON round trip");
+}
+
+// ---------- delegation ----------
+
+fn tx_to(k: &KeyPair, to: Address, action: TxAction, fee: u64, s: &S) -> Transaction {
+    t(k, to, action, fee, s.nonce(k))
+}
+fn pay(s: &S, k: &KeyPair, fee: u64) -> Transaction {
+    let mut x = Transaction::new("test", addr(k), [9; 32], 1, fee, s.nonce(k));
+    x.sign(k).unwrap();
+    x
+}
+
+#[test]
+fn delegation_adds_weight_and_earns_fees() {
+    let mut s = setup(true, 1);
+    let v = s.vals[0].clone_keys_one();
+    let (d, u) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one());
+    let va = addr(&v);
+    let supply = s.chain.total_supply();
+    // commission 10 %, set before anyone delegated → applies at once
+    s.block(vec![tx_to(&v, va, TxAction::SetCommission { bps: 1000 }, 0, &s)]).unwrap();
+    assert_eq!(s.chain.x.stakes[&va].commission_bps, 1000);
+    // delegate 3 M to the validator (own stake 1 M) → weight 4 M from the next era
+    s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 3_000_000 }, 0, &s)]).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&d)), 97_000_000);
+    let st = &s.chain.x.stakes[&va];
+    assert_eq!((st.del_tokens, st.del_shares, st.weight()), (3_000_000, 3_000_000, 4_000_000));
+    while s.chain.height() % 5 != 0 { let x = pay(&s, &u, 0); s.block(vec![x]).unwrap(); }
+    assert_eq!(s.chain.validators().weight(&v.public_key), 4_000_000, "delegated stake counts in the set");
+    // of a fee of 10 000 the delegators get 3/4 · 90 % = 6 750
+    let before = s.chain.get_balance(&va);
+    let x = pay(&s, &u, 10_000);
+    s.block(vec![x]).unwrap();
+    assert_eq!(s.chain.x.stakes[&va].del_tokens, 3_006_750);
+    assert_eq!(s.chain.get_balance(&va), before + 3_250);
+    assert_eq!(s.chain.total_supply(), supply, "fees are moved, not created");
+    // a second delegator buys in at the higher share price and gets no part of past fees
+    let e = s.users[2].clone_keys_one();
+    s.block(vec![tx_to(&e, va, TxAction::Delegate { amount: 1_002_250 }, 0, &s)]).unwrap();
+    assert_eq!(s.chain.x.delegations[&(addr(&e), va)].shares, 1_000_000);
+    // undelegate everything: d gets its 3 M plus the fees, after the unbonding period
+    s.block(vec![tx_to(&d, va, TxAction::Undelegate { amount: 3_006_750 }, 0, &s)]).unwrap();
+    assert_eq!(s.chain.x.delegations[&(addr(&d), va)].shares, 0);
+    assert!(s.block(vec![tx_to(&d, va, TxAction::WithdrawDelegation, 0, &s)]).is_err(), "unbonding period not over");
+    assert!(s.block(vec![tx_to(&d, va, TxAction::Undelegate { amount: 1 }, 0, &s)]).is_err(), "nothing left");
+    let ready = s.chain.x.delegations[&(addr(&d), va)].unbonding[0].1;
+    while s.time() < ready { let x = pay(&s, &u, 0); s.block(vec![x]).unwrap(); }
+    s.block(vec![tx_to(&d, va, TxAction::WithdrawDelegation, 0, &s)]).unwrap();
+    assert_eq!(s.chain.get_balance(&addr(&d)), 100_006_750);
+    assert!(s.block(vec![tx_to(&d, va, TxAction::WithdrawDelegation, 0, &s)]).is_err(), "only once");
+    assert_eq!(s.chain.total_supply(), supply);
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.x.stakes, s.chain.x.stakes);
+    assert_eq!(again.x.delegations, s.chain.x.delegations);
+}
+
+#[test]
+fn delegation_rules() {
+    let mut s = setup(true, 1);
+    let v = s.vals[0].clone_keys_one();
+    let (d, u) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one());
+    let va = addr(&v);
+    // only to an existing validator, not to oneself, not more than the balance
+    assert!(s.block(vec![tx_to(&d, addr(&u), TxAction::Delegate { amount: 10 }, 0, &s)]).is_err(), "no stake there");
+    assert!(tx_to(&v, va, TxAction::Delegate { amount: 10 }, 0, &s).validate().is_err(), "validators use Stake");
+    assert!(s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 100_000_001 }, 0, &s)]).is_err());
+    // nobody can undelegate someone else's coins
+    s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 1_000 }, 0, &s)]).unwrap();
+    assert!(s.block(vec![tx_to(&u, va, TxAction::Undelegate { amount: 1 }, 0, &s)]).is_err());
+    assert!(s.block(vec![tx_to(&d, va, TxAction::Undelegate { amount: 1_001 }, 0, &s)]).is_err());
+    // a delegator cannot set the validator's commission (SetCommission works on the sender's own stake)
+    assert!(s.block(vec![tx_to(&d, addr(&d), TxAction::SetCommission { bps: 5000 }, 0, &s)]).is_err());
+    assert!(tx_to(&v, va, TxAction::SetCommission { bps: 10_001 }, 0, &s).validate().is_err());
+    // with delegators a raise waits for the unbonding period, a cut applies at once
+    s.block(vec![tx_to(&v, va, TxAction::SetCommission { bps: 2000 }, 0, &s)]).unwrap();
+    let st = s.chain.x.stakes[&va].clone();
+    assert_eq!(st.commission_bps, 0);
+    assert_eq!(st.commission_next.map(|n| n.0), Some(2000));
+    assert_eq!(st.commission_at(s.time()), 0);
+    assert_eq!(st.commission_at(st.commission_next.unwrap().1), 2000);
+    s.block(vec![tx_to(&v, va, TxAction::SetCommission { bps: 0 }, 0, &s)]).unwrap();
+    assert_eq!(s.chain.x.stakes[&va].commission_next, None, "a cut cancels the pending raise");
+    // vesting: locked coins cannot be delegated either
+    let mut g = s.chain.genesis.clone();
+    g.vesting = vec![Vesting { address: addr(&d), amount: 100_000_000, start: T0, cliff_secs: 10_000, duration_secs: 20_000, label: String::new() }];
+    let mut s2 = S { chain: Blockchain::from_genesis(g).unwrap(), vals: s.vals.clone_keys(), users: s.users.clone_keys(), full: Ledger::default() };
+    s2.full = full_of(&s2.chain);
+    assert!(s2.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 1_000 }, 0, &s2)]).is_err());
+}
+
+#[test]
+fn delegators_share_a_slash() {
+    let mut s = setup(true, 2);
+    let (v, w) = (s.vals[0].clone_keys_one(), s.vals[1].clone_keys_one());
+    let (d, e, u) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one(), s.users[2].clone_keys_one());
+    let va = addr(&v);
+    s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 2_000_000 }, 0, &s), tx_to(&e, va, TxAction::Delegate { amount: 1_000_000 }, 0, &s)]).unwrap();
+    // e starts unbonding half – still slashable
+    s.block(vec![tx_to(&e, va, TxAction::Undelegate { amount: 500_000 }, 0, &s)]).unwrap();
+    let supply = s.chain.total_supply();
+    // v signs two different blocks for the same slot
+    let mut ts = s.time() + 1;
+    while s.chain.producer_for(s.chain.height() + 1, ts) != v.public_key.as_slice() { ts += 1; }
+    let a = s.chain.build_block(&v, vec![], vec![], ts).unwrap();
+    let b = s.chain.build_block(&v, vec![pay(&s, &u, 0)], vec![], ts).unwrap();
+    let hdr = |b: &Block| BlockHeader { height: b.height, timestamp: b.timestamp, previous_hash: b.previous_hash, transactions_root: b.transactions_root,
+        records_root: b.records_root, producer: b.producer.clone(), signature: b.signature.clone() };
+    let rep_before = s.chain.get_balance(&addr(&u));
+    let x = tx_to(&u, addr(&u), TxAction::SlashBlocks { a: Box::new(hdr(&a)), b: Box::new(hdr(&b)) }, 0, &s);
+    s.vals = vec![w.clone_keys_one()]; // v is jailed now; let w produce
+    let mut ts = s.time() + 1;
+    while s.chain.producer_for(s.chain.height() + 1, ts) != w.public_key.as_slice() { ts += 1; }
+    s.block_at(vec![x], ts).unwrap();
+    let st = &s.chain.x.stakes[&va];
+    assert!(st.jailed);
+    // 50 %: own 1 M → 500 k, delegation pool 2.5 M → 1.25 M, unbonding pool 500 k → 250 k
+    assert_eq!((st.bonded, st.del_tokens, st.ub_tokens), (500_000, 1_250_000, 250_000));
+    // reporter gets 10 % of everything slashed (2 M), the rest is burned
+    assert_eq!(s.chain.get_balance(&addr(&u)), rep_before + 200_000);
+    assert_eq!(s.chain.total_supply(), supply - 1_800_000);
+    // no new delegations to a slashed validator, but delegators can leave
+    assert!(s.block(vec![tx_to(&u, va, TxAction::Delegate { amount: 10 }, 0, &s)]).is_err());
+    s.block(vec![tx_to(&d, va, TxAction::Undelegate { amount: 1_000_000 }, 0, &s)]).unwrap();
 }

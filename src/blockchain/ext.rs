@@ -64,7 +64,7 @@ pub struct Pool {
     pub created_height: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct StakeInfo {
     #[serde(with = "crate::hexaddr")]
     pub address: Address,
@@ -87,12 +87,51 @@ pub struct StakeInfo {
     /// RANDAO hash chain of this validator (None = never committed → cannot produce blocks)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub randao: Option<crate::consensus::randao::RandaoState>,
+    /// delegation pool: RJC bonded by delegators and the shares they hold of it
+    #[serde(with = "crate::u64str")]
+    pub del_tokens: u64,
+    #[serde(with = "crate::u64str")]
+    pub del_shares: u64,
+    /// delegated RJC in unbonding (still slashable) and the shares of it
+    #[serde(with = "crate::u64str")]
+    pub ub_tokens: u64,
+    #[serde(with = "crate::u64str")]
+    pub ub_shares: u64,
+    /// commission on the delegators' part of the fees, in basis points
+    pub commission_bps: u16,
+    /// a raised commission and the time it takes effect
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commission_next: Option<(u16, i64)>,
 }
 
 impl StakeInfo {
     pub fn unbonding_total(&self) -> u64 {
         self.unbonding.iter().map(|u| u.0).sum()
     }
+    /// Weight in the validator set: own stake plus delegated stake
+    pub fn weight(&self) -> u64 {
+        self.bonded.saturating_add(self.del_tokens)
+    }
+    pub fn commission_at(&self, time: i64) -> u16 {
+        match self.commission_next {
+            Some((b, t)) if t <= time => b,
+            _ => self.commission_bps,
+        }
+    }
+}
+
+/// One delegator's position with one validator
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct Delegation {
+    #[serde(with = "crate::hexaddr")]
+    pub delegator: Address,
+    #[serde(with = "crate::hexaddr")]
+    pub validator: Address,
+    /// shares of the validator's delegation pool
+    #[serde(with = "crate::u64str")]
+    pub shares: u64,
+    /// (shares of the unbonding pool, unix time from which they can be withdrawn)
+    pub unbonding: Vec<(u64, i64)>,
 }
 
 /// State of the testnet-3 features (also used as a diff inside `Ledger`)
@@ -103,6 +142,8 @@ pub struct ExtState {
     pub pools: HashMap<String, Pool>,
     pub lp: HashMap<(String, Address), u64>,
     pub stakes: HashMap<Address, StakeInfo>,
+    /// (delegator, validator) → delegation
+    pub delegations: HashMap<(Address, Address), Delegation>,
     /// (wallet, reference) → proposal using it
     pub refs: HashMap<(Address, String), Hash>,
 }
@@ -114,12 +155,13 @@ impl ExtState {
         self.pools.extend(o.pools);
         self.lp.extend(o.lp);
         self.stakes.extend(o.stakes);
+        self.delegations.extend(o.delegations);
         self.refs.extend(o.refs);
     }
     /// RJC held by pools and stakes (part of the total supply)
     pub fn rjc_held(&self) -> u64 {
         self.pools.values().map(|p| p.rjc).sum::<u64>()
-            + self.stakes.values().map(|s| s.bonded + s.unbonding_total()).sum::<u64>()
+            + self.stakes.values().map(|s| s.bonded + s.unbonding_total() + s.del_tokens + s.ub_tokens).sum::<u64>()
     }
 }
 
@@ -404,7 +446,7 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
                 return bad("Staking is not enabled on this network");
             }
             let mut s = l.x.stakes.get(&tx.from).cloned().unwrap_or(StakeInfo {
-                address: tx.from, public_key: tx.public_key.clone(), bonded: 0, unbonding: vec![], jailed: false, slashed: 0, inactive: false, payout: None, randao: None,
+                address: tx.from, public_key: tx.public_key.clone(), ..Default::default()
             });
             if s.jailed {
                 return bad("This validator was slashed and cannot stake again");
@@ -477,10 +519,127 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
             s.randao = Some(crate::consensus::randao::RandaoState::new(*commit, *generation));
             l.x.stakes.insert(tx.from, s);
         }
+        TxAction::Delegate { amount } => {
+            if g.staking.is_none() {
+                return bad("Staking is not enabled on this network");
+            }
+            let mut v = match l.x.stakes.get(&tx.to) { Some(v) => v.clone(), None => return bad("No validator at this address") };
+            if v.jailed {
+                return bad("This validator was slashed – choose another one");
+            }
+            let need = cost.checked_add(*amount).ok_or_else(|| RJError::InvalidTransaction("Amount overflow".into()))?;
+            if bal(l, &tx.from) < need {
+                return bad("Insufficient balance");
+            }
+            let new = shares_for(*amount, v.del_tokens, v.del_shares)?;
+            let k = (tx.from, tx.to);
+            let mut d = l.x.delegations.get(&k).cloned().unwrap_or(Delegation { delegator: tx.from, validator: tx.to, ..Default::default() });
+            debit(l, "RJC", &tx.from, *amount)?;
+            v.del_tokens = add(v.del_tokens, *amount)?;
+            v.del_shares = v.del_shares.checked_add(new).ok_or_else(|| RJError::InvalidTransaction("Share overflow".into()))?;
+            d.shares += new; // ≤ del_shares
+            l.x.stakes.insert(tx.to, v);
+            l.x.delegations.insert(k, d);
+        }
+        TxAction::Undelegate { amount } => {
+            let Some(cfg) = &g.staking else { return bad("Staking is not enabled on this network") };
+            let k = (tx.from, tx.to);
+            let (Some(mut v), Some(mut d)) = (l.x.stakes.get(&tx.to).cloned(), l.x.delegations.get(&k).cloned()) else {
+                return bad("No delegation with this validator");
+            };
+            if d.shares == 0 || v.del_tokens == 0 {
+                return bad("Nothing delegated");
+            }
+            if d.unbonding.len() >= MAX_UNBONDING_ENTRIES {
+                return bad("Too many unbonding entries – withdraw first");
+            }
+            let held = (d.shares as u128 * v.del_tokens as u128 / v.del_shares as u128) as u64;
+            if *amount > held {
+                return bad("Not that much delegated");
+            }
+            // all of it → every share; otherwise round the burned shares up (in the pool's favour)
+            let burn = if *amount == held { d.shares } else {
+                ((*amount as u128 * v.del_shares as u128).div_ceil(v.del_tokens as u128) as u64).min(d.shares)
+            };
+            let ub = shares_for(*amount, v.ub_tokens, v.ub_shares)?;
+            d.shares -= burn;
+            v.del_shares -= burn;
+            v.del_tokens -= amount;
+            v.ub_tokens = add(v.ub_tokens, *amount)?;
+            v.ub_shares = v.ub_shares.checked_add(ub).ok_or_else(|| RJError::InvalidTransaction("Share overflow".into()))?;
+            d.unbonding.push((ub, c.time.saturating_add(cfg.unbonding_secs)));
+            l.x.stakes.insert(tx.to, v);
+            l.x.delegations.insert(k, d);
+        }
+        TxAction::WithdrawDelegation => {
+            let k = (tx.from, tx.to);
+            let (Some(mut v), Some(mut d)) = (l.x.stakes.get(&tx.to).cloned(), l.x.delegations.get(&k).cloned()) else {
+                return bad("No delegation with this validator");
+            };
+            let ready: u64 = d.unbonding.iter().filter(|u| u.1 <= c.time).map(|u| u.0).sum();
+            if ready == 0 || v.ub_shares == 0 {
+                return bad("Nothing to withdraw yet");
+            }
+            let out = (ready as u128 * v.ub_tokens as u128 / v.ub_shares as u128) as u64;
+            d.unbonding.retain(|u| u.1 > c.time);
+            v.ub_shares -= ready;
+            v.ub_tokens -= out;
+            if out > 0 {
+                credit(l, "RJC", &tx.from, out)?;
+            }
+            l.x.stakes.insert(tx.to, v);
+            l.x.delegations.insert(k, d);
+        }
+        TxAction::SetCommission { bps } => {
+            let Some(cfg) = &g.staking else { return bad("Staking is not enabled on this network") };
+            let mut v = match l.x.stakes.get(&tx.from) { Some(v) => v.clone(), None => return bad("No stake for this address") };
+            let now = v.commission_at(c.time);
+            v.commission_bps = now;
+            v.commission_next = None;
+            if *bps <= now || v.del_shares == 0 {
+                v.commission_bps = *bps; // lower, or nobody to protect yet → at once
+            } else {
+                v.commission_next = Some((*bps, c.time.saturating_add(cfg.unbonding_secs)));
+            }
+            l.x.stakes.insert(tx.from, v);
+        }
         TxAction::TransferMemo { .. } => {} // the RJC move itself (tx.amount) is done by the caller
         _ => return bad("not an ext action"),
     }
     Ok(())
+}
+
+/// Shares of a pool (tokens, shares) that `amount` buys, rounded down (in the pool's favour)
+fn shares_for(amount: u64, tokens: u64, shares: u64) -> Result<u64> {
+    if shares == 0 {
+        return Ok(amount);
+    }
+    if tokens == 0 {
+        return bad("This pool was slashed to zero");
+    }
+    let n = (amount as u128 * shares as u128 / tokens as u128) as u64;
+    if n == 0 {
+        return bad("Amount too small");
+    }
+    Ok(n)
+}
+
+/// Part of a fee the producer pays into its delegation pool: the delegators' share of its weight,
+/// minus its commission. Returns what the producer keeps. Needs the producer's stake in `l`.
+pub fn share_fee(c: &Ctx, l: &mut Ledger, producer: &Address, fee: u64) -> Result<u64> {
+    let Some(v) = l.x.stakes.get(producer) else { return Ok(fee) };
+    if v.del_shares == 0 || v.del_tokens == 0 {
+        return Ok(fee);
+    }
+    let keep_bps = (super::transaction::MAX_COMMISSION_BPS - v.commission_at(c.time).min(super::transaction::MAX_COMMISSION_BPS)) as u128;
+    let part = (fee as u128 * v.del_tokens as u128 / v.weight() as u128 * keep_bps / 10_000) as u64;
+    if part == 0 {
+        return Ok(fee);
+    }
+    let mut v = v.clone();
+    v.del_tokens = add(v.del_tokens, part)?;
+    l.x.stakes.insert(*producer, v);
+    Ok(fee - part)
 }
 
 /// Runs the proposal's operation if enough current owners approved
@@ -565,9 +724,15 @@ fn slash(c: &Ctx, l: &mut Ledger, pk: &[u8], reporter: &Address) -> Result<()> {
     if s.jailed {
         return bad("Already slashed");
     }
+    let pct = cfg.slash_pct.min(100) as u128;
     let total = s.bonded as u128 + s.unbonding_total() as u128;
-    let mut take = (total * cfg.slash_pct.min(100) as u128 / 100) as u64;
-    let slashed = take;
+    let mut take = (total * pct / 100) as u64;
+    // delegators share the penalty: both delegation pools lose the same percentage
+    let del_cut = (s.del_tokens as u128 * pct / 100) as u64;
+    let ub_cut = (s.ub_tokens as u128 * pct / 100) as u64;
+    s.del_tokens -= del_cut;
+    s.ub_tokens -= ub_cut;
+    let slashed = take + del_cut + ub_cut;
     let from_bonded = take.min(s.bonded);
     s.bonded -= from_bonded;
     take -= from_bonded;
@@ -596,12 +761,13 @@ pub fn compute_set(g: &GenesisConfig, stakes: &HashMap<Address, StakeInfo>) -> O
     let mut c: Vec<&StakeInfo> = stakes.values()
         .filter(|s| !s.jailed && !s.inactive && s.bonded >= cfg.min_stake && (!cfg.randao || s.randao.is_some_and(|r| r.usable())))
         .collect();
-    c.sort_by(|a, b| b.bonded.cmp(&a.bonded).then(a.address.cmp(&b.address)));
+    // own stake must reach min_stake (skin in the game); the weight includes delegated stake
+    c.sort_by(|a, b| b.weight().cmp(&a.weight()).then(a.address.cmp(&b.address)));
     c.truncate(cfg.max_validators as usize);
     if c.is_empty() {
         return None;
     }
-    Some(ValidatorSet { members: c.into_iter().map(|s| (super::genesis::PubKey(s.public_key.clone()), s.bonded)).collect(), pos: true })
+    Some(ValidatorSet { members: c.into_iter().map(|s| (super::genesis::PubKey(s.public_key.clone()), s.weight())).collect(), pos: true })
 }
 
 /// A validator is expected to produce `era_blocks · weight / total` blocks per era. Who should have

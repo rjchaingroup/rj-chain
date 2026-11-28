@@ -74,6 +74,27 @@ them with `--vest ADDRESS:AMOUNT:CLIFF_DAYS:DURATION_DAYS[:LABEL]` (repeatable),
 - Public: `getVesting` lists all schedules with the amount still locked, `getAddressTxs`
   shows `locked` and `vesting` for one address.
 
+## Delegation (since v0.7)
+
+Anyone can bond RJC with a validator without running a node:
+
+    rj-cli delegate RJ<validator> 500          # bond 500 RJC
+    rj-cli delegations                         # value incl. earned fees, unbonding
+    rj-cli undelegate RJ<validator> 200        # start unbonding (unbonding period, slashable)
+    rj-cli withdraw-delegation RJ<validator>   # pay out after the period
+    rj-cli set-commission 5                    # validator: 5 % commission
+
+- A validator's weight (block slots, finality votes) is its own stake plus the delegated stake.
+  Its own stake must still reach `min_stake`.
+- Delegators hold shares of the validator's delegation pool. Of every fee the validator earns,
+  the delegators' part (delegated / weight, minus the commission) flows into the pool, so
+  shares grow in value automatically – no claim transaction needed.
+- If the validator is slashed, its delegators lose the same percentage, also on RJC that is
+  still unbonding. A slashed validator accepts no new delegations; delegators can leave.
+- A commission raise takes effect only after the unbonding period (delegators can leave
+  first); a cut takes effect at once. Without delegators a validator can set it at once.
+- Locked vesting coins cannot be delegated.
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

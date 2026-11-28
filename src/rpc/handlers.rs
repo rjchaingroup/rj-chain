@@ -441,6 +441,33 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             RpcResponse::success(id, json!({ "tokens": v }))
         }
         "getPeers" => RpcResponse::success(id, json!({ "peers": n.peer_share })),
+        // delegations of an address: as delegator and, if it is a validator, those it received
+        "getDelegations" => match parse_address(param(p, "address", 0)) {
+            Some(a) => {
+                let c = &n.chain;
+                let j = |d: &crate::blockchain::ext::Delegation| {
+                    let v = c.x.stakes.get(&d.validator);
+                    let value = v.filter(|v| v.del_shares > 0).map_or(0, |v| (d.shares as u128 * v.del_tokens as u128 / v.del_shares as u128) as u64);
+                    let unb: u64 = v.filter(|v| v.ub_shares > 0).map_or(0, |v| d.unbonding.iter().map(|u| (u.0 as u128 * v.ub_tokens as u128 / v.ub_shares as u128) as u64).sum());
+                    json!({ "delegator": address_to_string(&d.delegator), "validator": address_to_string(&d.validator), "shares": d.shares.to_string(),
+                        "value": value.to_string(), "unbonding": unb.to_string(), "unbondingEntries": d.unbonding.iter().map(|u| json!({ "shares": u.0.to_string(), "releaseTime": u.1 })).collect::<Vec<_>>(),
+                        "commissionBps": v.map(|v| v.commission_at(chrono::Utc::now().timestamp())) })
+                };
+                let live = |d: &&crate::blockchain::ext::Delegation| d.shares > 0 || !d.unbonding.is_empty();
+                let mut given: Vec<_> = c.x.delegations.values().filter(|d| d.delegator == a).filter(live).collect();
+                given.sort_by_key(|d| d.validator);
+                let mut received: Vec<_> = c.x.delegations.values().filter(|d| d.validator == a).filter(live).collect();
+                received.sort_by(|x, y| y.shares.cmp(&x.shares).then(x.delegator.cmp(&y.delegator)));
+                let total = received.len();
+                received.truncate(200);
+                RpcResponse::success(id, json!({
+                    "delegations": given.into_iter().map(j).collect::<Vec<_>>(),
+                    "received": received.into_iter().map(j).collect::<Vec<_>>(),
+                    "receivedCount": total,
+                }))
+            }
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address"),
+        },
         // all vesting schedules of the genesis (insider allocations are public)
         "getVesting" => {
             let v = &n.chain.genesis.vesting;

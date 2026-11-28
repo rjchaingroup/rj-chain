@@ -160,7 +160,27 @@ pub enum TxAction {
         generation: u32,
         commit: Hash,
     },
+    /// Delegation: bond RJC with the validator `to` without running a node. The delegator gets
+    /// shares of the validator's delegation pool; fees earned by the validator flow into the pool
+    /// (minus its commission), slashing shrinks it by the same percentage as the validator's stake.
+    Delegate {
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Delegation: start unbonding `amount` RJC from validator `to` (stays slashable until released)
+    Undelegate {
+        #[serde(with = "crate::u64str")]
+        amount: u64,
+    },
+    /// Delegation: pay out everything unbonded from validator `to` whose unbonding period is over
+    WithdrawDelegation,
+    /// Validator (`to` = sender): commission in basis points (100 = 1 %) on the delegators' part of
+    /// its fees. A raise takes effect only after the unbonding period, so delegators can leave first.
+    SetCommission { bps: u16 },
 }
+
+/// Highest commission (100 %)
+pub const MAX_COMMISSION_BPS: u16 = 10_000;
 
 pub const MAX_MEMO: usize = 128;
 
@@ -314,6 +334,10 @@ impl TxAction {
             TxAction::SlashBlocks { .. } => "slash_blocks",
             TxAction::TransferMemo { .. } => "transfer_memo",
             TxAction::RandaoCommit { .. } => "randao_commit",
+            TxAction::Delegate { .. } => "delegate",
+            TxAction::Undelegate { .. } => "undelegate",
+            TxAction::WithdrawDelegation => "withdraw_delegation",
+            TxAction::SetCommission { .. } => "set_commission",
         }
     }
     /// Actions added with rj-testnet-3 (multisig, DEX, owner change, staking)
@@ -711,11 +735,29 @@ impl Transaction {
                 }
             }
             TxAction::RandaoCommit { .. } => {}
+            TxAction::Delegate { amount } | TxAction::Undelegate { amount } => {
+                if !amt_ok(*amount) {
+                    return bad("Amount must be > 0");
+                }
+                if self.to == self.from {
+                    return bad("'to' must be the validator, not the sender");
+                }
+            }
+            TxAction::WithdrawDelegation => {
+                if self.to == self.from {
+                    return bad("'to' must be the validator, not the sender");
+                }
+            }
+            TxAction::SetCommission { bps } => {
+                if *bps > MAX_COMMISSION_BPS {
+                    return bad("Commission above 100 %");
+                }
+            }
             TxAction::Withdraw | TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. } => {}
             _ => unreachable!(),
         }
         if matches!(self.action, TxAction::PoolAdd { .. } | TxAction::PoolRemove { .. } | TxAction::Swap { .. }
-            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw | TxAction::RandaoCommit { .. }) && self.to != self.from {
+            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw | TxAction::RandaoCommit { .. } | TxAction::SetCommission { .. }) && self.to != self.from {
             return bad("'to' must be the sender");
         }
         Ok(())
@@ -725,7 +767,7 @@ impl Transaction {
     pub fn rjc_spend(&self) -> Result<u64> {
         let locked = match &self.action {
             TxAction::HtlcLock { asset, amount, .. } if asset == "RJC" => *amount,
-            TxAction::Stake { amount } => *amount,
+            TxAction::Stake { amount } | TxAction::Delegate { amount } => *amount,
             TxAction::PoolAdd { rjc, .. } => *rjc,
             TxAction::Swap { sell_rjc: true, amount_in, .. } => *amount_in,
             _ => 0,
