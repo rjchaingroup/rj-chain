@@ -517,6 +517,15 @@ async fn auto_slash(app: &Arc<App>, s: &Snapshot, kp: &KeyPair) {
         if tx.sign(kp).is_err() {
             continue;
         }
+        // fee per byte: a slashing proof carries two votes, so it is larger than a transfer
+        let per_byte = s.infos.first().map(|(_, v)| num(&v["feePerByte"]) as u64).unwrap_or(0);
+        let need = fee.saturating_add(per_byte.saturating_mul(tx.size() as u64));
+        if need > tx.fee {
+            tx.fee = need;
+            if tx.sign(kp).is_err() {
+                continue;
+            }
+        }
         let r = rpc(&app.http, primary, "sendRawTransaction", json!({ "tx": tx })).await;
         let mut w = lock(app);
         w.mem.slashed_sent.insert(id.clone());

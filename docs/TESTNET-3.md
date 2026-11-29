@@ -95,6 +95,31 @@ Anyone can bond RJC with a validator without running a node:
   first); a cut takes effect at once. Without delegators a validator can set it at once.
 - Locked vesting coins cannot be delegated.
 
+## Emission and fees (since v0.7)
+
+    rj-chain genesis … --pos-stake 100000 --emission 300000000 \
+        --min-fee 0.00001 --fee-per-byte 0.0000001 --fee-burn-pct 30
+
+- **Emission**: `--emission` RJC are paid to block producers over 10 years (365.25 days each)
+  from the genesis time. Year 1 pays 5^9/(5^10 − 4^10) ≈ 22.4 % of the total, every following
+  year 80 % of the year before; the last year takes the rounding remainder, so exactly the total
+  is paid out (300 M → 67.22 M in year 1, 9.02 M in year 10). The amount is reserved in the
+  genesis: allocations + stakes + emission must fit under the 1 billion cap.
+- The curve is time based: a block pays what the curve released since the previous block, so
+  quiet periods without blocks lose nothing and the block time does not change the schedule.
+  The producer's delegators get their share of the reward exactly as of a fee (by weight,
+  minus the commission). Not together with the old fixed `block_reward`.
+- **Fee per byte**: a transaction must pay `min_fee + fee_per_byte × size`, size = signed data +
+  ML-DSA signature (2,420 bytes) + public key (1,312 bytes). A plain transfer is about
+  3,850 bytes; a slashing proof or a memo is larger and pays more. The fee field has a fixed
+  width, so wallets know the size before signing. rj-cli, rj-watch, the node's faucet and
+  RANDAO commits and the explorer wallet raise the fee to this minimum automatically.
+- **Burn**: `--fee-burn-pct` of every fee is burned (leaves the supply); the rest goes to the
+  producer and its delegators.
+- `getChainInfo` shows `feePerByte`, `feeBurnPct`, `emissionTotal`, `emitted` and
+  `emissionNextYear`; the explorer shows them on the About page.
+- All three fields are left out of the genesis hash when 0, so testnet-2 keeps its hash.
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

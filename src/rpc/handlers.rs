@@ -234,6 +234,12 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "symbol": "RJC",
                 "blockTime": c.genesis.block_time,
                 "minFee": c.genesis.min_fee.to_string(),
+                "feePerByte": c.genesis.fee_per_byte.to_string(),
+                "feeBurnPct": c.genesis.fee_burn_pct,
+                "emissionTotal": c.genesis.emission_total().to_string(),
+                "emitted": c.genesis.emitted_at(head.timestamp).to_string(),
+                "emissionNextYear": c.genesis.emitted_at(head.timestamp.saturating_add(crate::blockchain::genesis::EMISSION_YEAR))
+                    .saturating_sub(c.genesis.emitted_at(head.timestamp)).to_string(),
                 "peers": n.peers,
                 "nodeAddress": short(n.public_key()),
                 "accounts": c.balances.len(),

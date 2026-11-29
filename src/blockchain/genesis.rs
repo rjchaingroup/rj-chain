@@ -51,6 +51,52 @@ pub struct GenesisConfig {
     /// stake, pool or HTLC). Omitted from the hash when empty, so older genesis files keep their hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vesting: Vec<Vesting>,
+    /// Extra fee per byte of the signed transaction (on top of `min_fee`), so large transactions
+    /// pay for the space they take. Omitted from the hash when 0.
+    #[serde(default, skip_serializing_if = "is_zero", with = "crate::u64str")]
+    pub fee_per_byte: u64,
+    /// Percent of every transaction fee that is burned (leaves the supply); the rest goes to the
+    /// producer and its delegators. Omitted from the hash when 0.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub fee_burn_pct: u8,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+/// Length of an emission year (365.25 days)
+pub const EMISSION_YEAR: i64 = 31_557_600;
+/// Years over which the emission is paid out; each year pays 4/5 of the year before
+pub const EMISSION_YEARS: u32 = 10;
+
+/// Coins emitted by `secs` seconds after the genesis, out of `total`. Year y (0-based) has the
+/// budget total·4^y·5^(9−y) / (5^10 − 4^10) (each year 80 % of the one before; the last year
+/// takes the rounding remainder), paid out linearly over that year. Never decreases, reaches
+/// exactly `total` after EMISSION_YEARS years.
+pub fn emitted(total: u64, secs: i64) -> u64 {
+    if total == 0 || secs <= 0 {
+        return 0;
+    }
+    let denom: u128 = 5u128.pow(EMISSION_YEARS) - 4u128.pow(EMISSION_YEARS);
+    let budget = |y: u32| -> u128 {
+        if y + 1 == EMISSION_YEARS {
+            total as u128 - (0..y).map(|i| total as u128 * 4u128.pow(i) * 5u128.pow(EMISSION_YEARS - 1 - i) / denom).sum::<u128>()
+        } else {
+            total as u128 * 4u128.pow(y) * 5u128.pow(EMISSION_YEARS - 1 - y) / denom
+        }
+    };
+    let year = (secs / EMISSION_YEAR) as u64;
+    if year >= EMISSION_YEARS as u64 {
+        return total;
+    }
+    let y = year as u32;
+    let done: u128 = (0..y).map(budget).sum();
+    let into = (secs - year as i64 * EMISSION_YEAR) as u128;
+    (done + budget(y) * into / EMISSION_YEAR as u128) as u64
 }
 
 /// Maximum vesting schedules in a genesis (each transaction checks all of them)
@@ -128,6 +174,12 @@ pub struct StakingConfig {
     /// its producer's hash chain. Off for networks created before v0.7.
     #[serde(default)]
     pub randao: bool,
+    /// New RJC paid out over EMISSION_YEARS years from the genesis time (see `emitted`). Each
+    /// block pays what was emitted since the previous block, shared with the producer's
+    /// delegators like a fee. Reserved in the genesis: allocations + stakes + this ≤ MAX_SUPPLY.
+    /// Omitted from the hash when 0.
+    #[serde(default, skip_serializing_if = "is_zero", with = "crate::u64str")]
+    pub emission_total: u64,
 }
 
 /// Validators with their weight (PoA: every authority weight 1; PoS: bonded stake)
@@ -196,6 +248,23 @@ fn default_token_create_fee() -> u64 {
 }
 
 impl GenesisConfig {
+    /// Smallest fee a transaction must pay: the minimum plus `fee_per_byte` for every byte of the
+    /// signed transaction (the fee field has a fixed width, so the size does not depend on it)
+    pub fn required_fee(&self, tx: &crate::blockchain::Transaction) -> u64 {
+        let base = self.min_fee.saturating_add(self.fee_per_byte.saturating_mul(tx.size() as u64));
+        if matches!(tx.action, crate::blockchain::TxAction::TokenCreate { .. }) { base.max(self.token_create_fee) } else { base }
+    }
+    /// Part of a fee that is burned
+    pub fn fee_burn(&self, fee: u64) -> u64 {
+        (fee as u128 * self.fee_burn_pct.min(100) as u128 / 100) as u64
+    }
+    pub fn emission_total(&self) -> u64 {
+        self.staking.as_ref().map_or(0, |s| s.emission_total)
+    }
+    /// Coins emitted up to this block time
+    pub fn emitted_at(&self, time: i64) -> u64 {
+        emitted(self.emission_total(), time.saturating_sub(self.timestamp))
+    }
     pub fn hash(&self) -> Hash {
         hash_sha512(&bincode::serialize(self).unwrap())
     }

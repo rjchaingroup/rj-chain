@@ -43,6 +43,16 @@ struct GenesisArgs {
     /// Minimum fee per transaction in RJC
     #[arg(long, default_value = "0.00001")]
     min_fee: String,
+    /// Extra fee per byte of the signed transaction in RJC (a plain transfer is about 3,850 bytes)
+    #[arg(long, default_value = "0")]
+    fee_per_byte: String,
+    /// Percent of every transaction fee that is burned (0–100)
+    #[arg(long, default_value_t = 0)]
+    fee_burn_pct: u8,
+    /// PoS: new RJC paid to block producers over 10 years, each year 80 % of the one before
+    /// (reserved in the genesis, counts against the 1 billion cap)
+    #[arg(long, default_value = "0")]
+    emission: String,
     /// Minimum fee for creating a token in RJC
     #[arg(long, default_value = "100")]
     token_create_fee: String,
@@ -218,6 +228,14 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
     }
     let min_fee = parse_rjc(&g.min_fee).ok_or("invalid --min-fee")?;
     let token_create_fee = parse_rjc(&g.token_create_fee).ok_or("invalid --token-create-fee")?;
+    let fee_per_byte = parse_rjc(&g.fee_per_byte).ok_or("invalid --fee-per-byte")?;
+    let emission_total = parse_rjc(&g.emission).ok_or("invalid --emission")?;
+    if g.fee_burn_pct > 100 {
+        return Err("--fee-burn-pct must be 0–100".into());
+    }
+    if emission_total > 0 && g.pos_stake.is_none() {
+        return Err("--emission needs proof of stake (--pos-stake)".into());
+    }
     if g.block_time == 0 {
         return Err("--block-time must be at least 1".into());
     }
@@ -242,6 +260,7 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
                 reporter_pct: 10,
                 block_reward: 0,
                 randao: true,
+                emission_total,
             })
         }
     };
@@ -258,6 +277,8 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
         message: g.message.clone(),
         staking,
         vesting,
+        fee_per_byte,
+        fee_burn_pct: g.fee_burn_pct,
     })
 }
 

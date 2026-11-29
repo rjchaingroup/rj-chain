@@ -36,18 +36,24 @@ fn setup(pos: bool, n_vals: usize) -> S {
 }
 
 fn setup_with(pos: bool, n_vals: usize, randao: bool) -> S {
+    setup_cfg(pos, n_vals, randao, |_| {})
+}
+
+fn setup_cfg(pos: bool, n_vals: usize, randao: bool, tweak: impl FnOnce(&mut GenesisConfig)) -> S {
     let vals: Vec<KeyPair> = (0..n_vals).map(|_| KeyPair::generate()).collect();
     let users: Vec<KeyPair> = (0..4).map(|_| KeyPair::generate()).collect();
     let staking = pos.then(|| StakingConfig {
         genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000,
             randao_commit: randao.then(|| crate::consensus::randao::commit(&v.secret_key, 0)) }).collect(),
-        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao,
+        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao, emission_total: 0,
     });
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
         authorities: vals.iter().map(|v| PubKey(v.public_key.clone())).collect(), record_writers: vec![],
-        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(), vesting: vec![],
+        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
     };
+    let mut cfg = cfg;
+    tweak(&mut cfg);
     let chain = Blockchain::from_genesis(cfg).unwrap();
     let full = full_of(&chain);
     S { chain, vals, users, full }
@@ -95,6 +101,11 @@ impl S {
             // era processing (inactive flags) and RANDAO reveals happen outside apply_tx – take them from the chain
             for (a, st) in &self.chain.x.stakes {
                 if let Some(f) = self.full.x.stakes.get_mut(a) { f.inactive = st.inactive; f.randao = st.randao; }
+            }
+            // so does the emission's block reward (producer balance and its delegators' pool)
+            if self.chain.genesis.emission_total() > 0 {
+                self.full.balances.insert(paddr, self.chain.get_balance(&paddr));
+                if let (Some(f), Some(st)) = (self.full.x.stakes.get_mut(&paddr), self.chain.x.stakes.get(&paddr)) { f.del_tokens = st.del_tokens; }
             }
             self.assert_same();
         }
@@ -441,7 +452,7 @@ fn poa_testnet2_rules_unchanged() {
     // the old networks: ext actions refused, producer round robin as before
     let auth: Vec<KeyPair> = (0..3).map(|_| KeyPair::generate()).collect();
     let cfg = GenesisConfig {
-        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], chain_id: "rj-testnet-2".into(), timestamp: T0,
+        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "rj-testnet-2".into(), timestamp: T0,
         authorities: auth.iter().map(|a| PubKey(a.public_key.clone())).collect(), record_writers: vec![], allocations: vec![], message: "t".into(),
     };
     let c = Blockchain::from_genesis(cfg.clone()).unwrap();
@@ -671,10 +682,10 @@ fn supply_hard_cap_one_billion() {
     let mk = |alloc: u64, reward: u64| GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "cap".into(), timestamp: T0,
         authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
-        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![],
+        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
         staking: Some(StakingConfig {
             genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
-            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false,
+            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0,
         }),
     };
     // genesis above the cap is rejected (allocations + stakes)
@@ -1120,4 +1131,144 @@ fn delegators_share_a_slash() {
     // no new delegations to a slashed validator, but delegators can leave
     assert!(s.block(vec![tx_to(&u, va, TxAction::Delegate { amount: 10 }, 0, &s)]).is_err());
     s.block(vec![tx_to(&d, va, TxAction::Undelegate { amount: 1_000_000 }, 0, &s)]).unwrap();
+}
+
+// ---------- emission and fees ----------
+
+#[test]
+fn emission_curve() {
+    use crate::blockchain::genesis::{emitted, EMISSION_YEAR as Y};
+    let total = 300_000_000 * crate::units::COIN;
+    assert_eq!(emitted(total, 0), 0);
+    assert_eq!(emitted(total, -5), 0);
+    // year 1 = total · 5^9 / (5^10 − 4^10) ≈ 22.4 %
+    let y1 = emitted(total, Y);
+    assert_eq!(y1, (total as u128 * 1_953_125 / 8_717_049) as u64);
+    // half a year in: half of year 1
+    assert_eq!(emitted(total, Y / 2), y1 / 2);
+    // each year pays 80 % of the year before
+    let mut prev = y1;
+    for y in 2..=9 {
+        let this = emitted(total, y * Y) - emitted(total, (y - 1) * Y);
+        let ratio = this as f64 / prev as f64;
+        assert!((ratio - 0.8).abs() < 1e-6, "year {}: {}", y, ratio);
+        prev = this;
+    }
+    // exactly the total after 10 years, never more
+    assert_eq!(emitted(total, 10 * Y), total);
+    assert!(emitted(total, 10 * Y - 1) < total);
+    assert_eq!(emitted(total, 50 * Y), total);
+    // never decreases
+    let mut last = 0;
+    for i in 0..2_000 {
+        let e = emitted(total, i * (Y / 173));
+        assert!(e >= last);
+        last = e;
+    }
+    // the largest possible total does not overflow
+    assert_eq!(emitted(crate::units::MAX_SUPPLY, 10 * Y), crate::units::MAX_SUPPLY);
+}
+
+#[test]
+fn emission_pays_producers_and_their_delegators() {
+    use crate::blockchain::genesis::EMISSION_YEAR as Y;
+    let total = 1_000_000_000_000u64;
+    let mut s = setup_cfg(true, 1, false, |g| g.staking.as_mut().unwrap().emission_total = total);
+    let v = s.vals[0].clone_keys_one();
+    let (d, u) = (s.users[0].clone_keys_one(), s.users[1].clone_keys_one());
+    let va = addr(&v);
+    let supply0 = s.chain.total_supply();
+    // the reward is what the curve paid out since the previous block – gaps are not lost
+    let x = pay(&s, &u, 0);
+    s.block_at(vec![x], T0 + 1000).unwrap();
+    let e1 = s.chain.genesis.emitted_at(T0 + 1000);
+    assert!(e1 > 0);
+    assert_eq!(s.chain.get_balance(&va), e1);
+    assert_eq!(s.chain.total_supply(), supply0 + e1);
+    // commission 10 %, then a delegator with 3 M next to the validator's own 1 M
+    s.block(vec![tx_to(&v, va, TxAction::SetCommission { bps: 1000 }, 0, &s)]).unwrap();
+    s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 3_000_000 }, 0, &s)]).unwrap();
+    let (bal, pool, prev) = (s.chain.get_balance(&va), s.chain.x.stakes[&va].del_tokens, s.time());
+    let ts = prev + 86_400;
+    let x = pay(&s, &u, 0);
+    s.block_at(vec![x], ts).unwrap();
+    let r = s.chain.genesis.emitted_at(ts) - s.chain.genesis.emitted_at(prev);
+    let to_pool = s.chain.x.stakes[&va].del_tokens - pool;
+    let w = 1_000_000u128 + pool as u128;
+    assert_eq!(to_pool as u128, r as u128 * pool as u128 / w * 9_000 / 10_000, "delegators' part, after commission");
+    assert_eq!(s.chain.get_balance(&va) - bal + to_pool, r, "nothing created beyond the curve");
+    // after 10 years the whole emission is out and supply never passes the reserved amount
+    let x = pay(&s, &u, 0);
+    s.block_at(vec![x], T0 + 11 * Y).unwrap();
+    assert_eq!(s.chain.total_supply(), supply0 + total);
+    let x = pay(&s, &u, 0);
+    s.block_at(vec![x], T0 + 12 * Y).unwrap();
+    assert_eq!(s.chain.total_supply(), supply0 + total, "no reward after the last year");
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.balances, s.chain.balances);
+    assert_eq!(again.x.stakes, s.chain.x.stakes);
+}
+
+#[test]
+fn emission_genesis_rules() {
+    use crate::units::{COIN, MAX_SUPPLY};
+    let try_cfg = |f: &dyn Fn(&mut GenesisConfig)| {
+        let v = KeyPair::generate();
+        let mut g = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "e".into(), timestamp: T0,
+            authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
+            allocations: vec![Allocation { address: [1; 32], amount: 600_000_000 * COIN }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+            staking: Some(StakingConfig {
+                genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
+                min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0,
+            }),
+        };
+        f(&mut g);
+        Blockchain::from_genesis(g)
+    };
+    // the emission is reserved: 600 M + 1 000 + 300 M fits, 400 M more does not
+    assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = 300_000_000 * COIN).is_ok());
+    assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = 400_000_000 * COIN).is_err());
+    assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = MAX_SUPPLY).is_err());
+    // not together with a fixed block reward
+    assert!(try_cfg(&|g| { let st = g.staking.as_mut().unwrap(); st.emission_total = COIN; st.block_reward = 1; }).is_err());
+    assert!(try_cfg(&|g| g.fee_burn_pct = 101).is_err());
+    assert!(try_cfg(&|g| g.fee_burn_pct = 100).is_ok());
+    // the new fields are left out of the hash when unused (older genesis files keep their hash)
+    let a = try_cfg(&|_| {}).unwrap();
+    let j = serde_json::to_string(&a.genesis).unwrap();
+    assert!(!j.contains("fee_per_byte") && !j.contains("fee_burn_pct") && !j.contains("emission_total"));
+}
+
+#[test]
+fn fee_per_byte_and_burn() {
+    let mut s = setup_cfg(true, 1, false, |g| { g.min_fee = 100; g.fee_per_byte = 2; g.fee_burn_pct = 30; });
+    let v = s.vals[0].clone_keys_one();
+    let (u, d) = (s.users[1].clone_keys_one(), s.users[0].clone_keys_one());
+    let va = addr(&v);
+    let supply = s.chain.total_supply();
+    let probe = pay(&s, &u, 0);
+    let need = 100 + 2 * probe.size() as u64;
+    assert!(probe.size() > 3_700, "ML-DSA signature + key + data: {}", probe.size());
+    assert_eq!(s.chain.genesis.required_fee(&probe), need);
+    // one unit short → refused, also by the node's mempool rule (same function)
+    let x = pay(&s, &u, need - 1);
+    assert!(s.block(vec![x]).is_err());
+    // enough: 30 % burned, 70 % to the producer
+    let x = pay(&s, &u, need);
+    s.block(vec![x]).unwrap();
+    let burned = need * 30 / 100;
+    assert_eq!(s.chain.get_balance(&va), need - burned);
+    assert_eq!(s.chain.total_supply(), supply - burned);
+    // larger transactions pay more: a memo makes the transfer bigger
+    let big = t(&u, [9; 32], TxAction::TransferMemo { memo: "x".repeat(120) }, 0, s.nonce(&u));
+    assert!(s.chain.genesis.required_fee(&big) >= need + 2 * 120);
+    // delegators share the producer's part, not the burned part
+    s.block(vec![tx_to(&d, va, TxAction::Delegate { amount: 1_000_000 }, 100_000, &s)]).unwrap();
+    let pool = s.chain.x.stakes[&va].del_tokens;
+    let fee = 100_000u64;
+    let x = pay(&s, &u, fee);
+    s.block(vec![x]).unwrap();
+    let paid = (fee - fee * 30 / 100) as u128;
+    assert_eq!((s.chain.x.stakes[&va].del_tokens - pool) as u128, paid * pool as u128 / (1_000_000 + pool as u128), "by weight, commission 0");
 }

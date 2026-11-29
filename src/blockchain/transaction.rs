@@ -414,6 +414,11 @@ impl Transaction {
         tx
     }
 
+    /// Bytes the transaction takes: signed data + signature + public key (basis of the fee per byte)
+    pub fn size(&self) -> usize {
+        self.signable_data().len() + self.signature.len() + self.public_key.len()
+    }
+
     /// Zu signierende Daten (ohne Signatur). Mit Domänen-Präfix, damit eine Signatur
     /// nie als Signatur für einen anderen Datentyp (Record, Block) missbraucht werden kann.
     pub fn signable_data(&self) -> Vec<u8> {

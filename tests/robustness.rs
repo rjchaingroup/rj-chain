@@ -42,10 +42,10 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "fuzz".into(), timestamp: T0,
         staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(val.public_key.clone()), amount: 1_000_000, randao_commit: None }],
-            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false }),
+            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0 }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
-        message: "fuzz".into(), vesting: vec![],
+        message: "fuzz".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
     };
     (Blockchain::from_genesis(cfg).unwrap(), val, users)
 }

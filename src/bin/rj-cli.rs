@@ -551,6 +551,19 @@ fn format_units(v: u64, dec: u8) -> String {
     if frac.is_empty() { (v / scale).to_string() } else { format!("{}.{}", v / scale, frac) }
 }
 
+/// The chain's fee per byte: if the signed transaction pays less than the minimum for its size,
+/// raise the fee to that minimum and sign again (the size does not depend on the fee)
+fn raise_fee(info: &Value, tx: &mut Transaction, kp: &KeyPair) -> Result<(), String> {
+    let num = |k: &str| info[k].as_str().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let need = num("minFee").saturating_add(num("feePerByte").saturating_mul(tx.size() as u64));
+    if tx.fee < need {
+        eprintln!("ℹ️  Fee raised to {} RJC – the minimum for {} bytes", format_rjc(need), tx.size());
+        tx.fee = need;
+        tx.sign(kp).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Token-Transaktion bauen, signieren und einreichen
 async fn submit_token(rpc: &str, kp: &KeyPair, to: [u8; 32], action: TxAction, fee: u64) -> Result<Value, String> {
     let from = public_key_to_address(&kp.public_key);
@@ -560,6 +573,7 @@ async fn submit_token(rpc: &str, kp: &KeyPair, to: [u8; 32], action: TxAction, f
     let nonce = n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).unwrap_or(0);
     let mut tx = Transaction::new_token(&chain_id, from, to, action, fee, nonce);
     tx.sign(kp).map_err(|e| e.to_string())?;
+    raise_fee(&info, &mut tx, kp)?;
     tx.validate().map_err(|e| e.to_string())?;
     call(rpc, "sendRawTransaction", json!({ "tx": tx })).await
 }
@@ -687,21 +701,23 @@ async fn run(cli: Cli) -> i32 {
                 return 1;
             };
             let from = public_key_to_address(&kp.public_key);
-            let chain_id = match call(rpc, "getChainInfo", json!({})).await {
-                Ok(v) => v["chainId"].as_str().unwrap_or("").to_string(),
+            let info = match call(rpc, "getChainInfo", json!({})).await {
+                Ok(v) => v,
                 Err(e) => {
                     eprintln!("❌ {}", e);
                     return 1;
                 }
             };
+            let chain_id = info["chainId"].as_str().unwrap_or("").to_string();
             match call(rpc, "getNonce", json!({ "address": address_to_string(&from) })).await {
                 Ok(v) => {
                     let nonce = v["pendingNonce"].as_u64().or_else(|| v["nonce"].as_u64()).unwrap_or(0);
                     let mut tx = Transaction::new(&chain_id, from, to_addr, amount, fee, nonce);
-                    if let Err(e) = tx.sign(&kp) {
+                    if let Err(e) = tx.sign(&kp).map_err(|e| e.to_string()).and_then(|_| raise_fee(&info, &mut tx, &kp)) {
                         eprintln!("❌ {}", e);
                         return 1;
                     }
+                    let fee = tx.fee;
                     call(rpc, "sendRawTransaction", json!({ "tx": tx })).await.map(|v| {
                         println!("📤 {} RJC sent (fee {} RJC), confirmed in the next block", format_rjc(amount), format_rjc(fee));
                         println!("   TxHash: {}", v["txHash"].as_str().unwrap_or(""));

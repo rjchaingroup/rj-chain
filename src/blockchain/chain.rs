@@ -139,8 +139,18 @@ impl Blockchain {
                     randao: if st.randao { gs.randao_commit.map(|c| crate::consensus::randao::RandaoState::new(c, 0)) } else { None }, ..Default::default() });
             }
         }
+        if let Some(st) = &cfg.staking {
+            if st.emission_total > 0 && st.block_reward > 0 {
+                return Err(RJError::ConsensusError("Use either a fixed block_reward or an emission_total, not both".into()));
+            }
+            // the emission is reserved up front, so it always fits under the cap
+            total = total.checked_add(st.emission_total).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
+        }
+        if cfg.fee_burn_pct > 100 {
+            return Err(RJError::ConsensusError("fee_burn_pct must be 0–100".into()));
+        }
         if total > crate::units::MAX_SUPPLY {
-            return Err(RJError::InvalidBlock("Genesis supply exceeds the hard cap of 1,000,000,000 RJC".into()));
+            return Err(RJError::InvalidBlock("Genesis supply (with the emission) exceeds the hard cap of 1,000,000,000 RJC".into()));
         }
         let genesis = Block::genesis(&cfg);
         let mix0 = crate::consensus::randao::initial_mix(&genesis.hash);
@@ -413,6 +423,9 @@ impl Blockchain {
         if matches!(tx.action, TxAction::TokenCreate { .. }) && tx.fee < g.token_create_fee {
             return bad(format!("Creating a token needs a fee of at least {}", g.token_create_fee));
         }
+        if tx.fee < g.required_fee(tx) {
+            return bad(format!("Fee below minimum for {} bytes ({})", tx.size(), g.required_fee(tx)));
+        }
         if tx.action.is_htlc() && height < htlc_activation(&g.chain_id) {
             return bad("HTLCs are not active on this network yet".into());
         }
@@ -571,8 +584,10 @@ impl Blockchain {
             let to_bal = Self::add(l.balances.get(&tx.to).copied().unwrap_or(0), tx.amount)?;
             l.balances.insert(tx.to, to_bal);
         }
-        if tx.fee > 0 {
-            let keep = ext::share_fee(c, l, producer_addr, tx.fee)?;
+        // part of the fee is burned (it was debited above and is credited to nobody)
+        let paid = tx.fee - g.fee_burn(tx.fee);
+        if paid > 0 {
+            let keep = ext::share_fee(c, l, producer_addr, paid)?;
             let p = Self::add(l.balances.get(producer_addr).copied().unwrap_or(0), keep)?;
             l.balances.insert(*producer_addr, p);
         }
@@ -666,14 +681,27 @@ impl Blockchain {
             None
         };
         let mut l = self.simulate(&block.transactions, &producer_addr, block.height, block.timestamp)?;
-        // PoS block reward (0 unless the genesis sets one)
-        let reward = self.genesis.staking.as_ref().map_or(0, |s| s.block_reward);
-        if reward > 0 {
-            let b = l.balances.get(&producer_addr).or_else(|| self.balances.get(&producer_addr)).copied().unwrap_or(0);
-            let nb = b.checked_add(reward).filter(|_| self.total_supply().saturating_add(reward) <= crate::units::MAX_SUPPLY);
-            if let Some(nb) = nb {
-                l.balances.insert(producer_addr, nb);
+        // PoS block reward: a fixed amount per block, or what the emission curve paid out since the
+        // previous block (reserved in the genesis, so it never crosses the cap)
+        let reward = match &self.genesis.staking {
+            Some(s) if s.emission_total > 0 => {
+                let prev = self.latest_block().timestamp;
+                self.genesis.emitted_at(block.timestamp).saturating_sub(self.genesis.emitted_at(prev))
             }
+            Some(s) => s.block_reward,
+            None => 0,
+        };
+        let cap_ok = self.genesis.emission_total() > 0
+            || self.total_supply().saturating_add(reward) <= crate::units::MAX_SUPPLY;
+        if reward > 0 && cap_ok {
+            // the producer's delegators get their part, as with fees
+            if let (std::collections::hash_map::Entry::Vacant(e), Some(x)) = (l.x.stakes.entry(producer_addr), self.x.stakes.get(&producer_addr)) {
+                e.insert(x.clone());
+            }
+            let c = self.ctx(block.height, block.timestamp);
+            let keep = ext::share_fee(&c, &mut l, &producer_addr, reward)?;
+            let b = l.balances.get(&producer_addr).or_else(|| self.balances.get(&producer_addr)).copied().unwrap_or(0);
+            l.balances.insert(producer_addr, Self::add(b, keep)?);
         }
         let slashed = block.transactions.iter().any(|t| matches!(t.action, TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. }));
 
@@ -827,7 +855,7 @@ mod tests {
         let auth = KeyPair::generate();
         let alice = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![],
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
             chain_id: "test".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -948,7 +976,7 @@ mod tests {
     fn test_slots_with_multiple_validators() {
         let (a, b) = (KeyPair::generate(), KeyPair::generate());
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![],
+            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
             chain_id: "multi".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(a.public_key.clone()), PubKey(b.public_key.clone())],
@@ -1162,7 +1190,7 @@ mod tests {
         let alice = KeyPair::generate();
         let a = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: a, amount: 1000 }], message: "t".into(),
         };

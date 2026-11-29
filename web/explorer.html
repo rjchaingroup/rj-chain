@@ -838,10 +838,32 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     var out = new Uint8Array(n), o = 0; parts.forEach(function (p) { out.set(p, o); o += p.length; });
     return out;
   }
+  // Smallest fee for a transaction with these signed bytes: minFee + feePerByte · (signed data +
+  // ML-DSA-44 signature (2420 bytes) + public key) – GenesisConfig::required_fee in the node.
+  // The fee field has a fixed width, so the size does not depend on the fee.
+  var SIG_LEN = 2420;
+  function needFee(ci, signable) {
+    return units(ci.minFee || '0') + units(ci.feePerByte || '0') * BigInt(signable.length + SIG_LEN + W.pk.length);
+  }
+  // suggested fee for the wallet forms: the minimum for a transfer, at least 0.0001 RJC
+  function transferFee(ci) {
+    var need = needFee(ci, txSignable({ chain_id: ci.chainId, from: W.address.slice(2), to: W.address.slice(2), amount: 0, fee: 0, nonce: 0, timestamp: 0 }));
+    return need > 10000n ? need : 10000n;
+  }
+  function feeWhere(ci) {
+    var b = Number(ci.feeBurnPct || 0);
+    return b > 0 ? b + ' % of it is burned, the rest goes to the validator that produces the block.' : 'It goes to the validator that produces the block.';
+  }
+  function withFee(ci, t, build, fee) {
+    var need = needFee(ci, build(t));
+    if (ci.tokenCreateFee && t.action && t.action.type === 'token_create' && units(ci.tokenCreateFee) > need) need = units(ci.tokenCreateFee);
+    t.fee = (fee > need ? fee : need).toString();
+    return t;
+  }
   function sendExt(ci, action, fee) {
     return rpc('getNonce', { address: W.address }).then(function (nv) {
       var me = W.address.slice(2).toLowerCase();
-      var t = { chain_id: ci.chainId, from: me, to: me, amount: '0', fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action };
+      var t = withFee(ci, { chain_id: ci.chainId, from: me, to: me, amount: '0', fee: '0', nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action }, extSignable, BigInt(fee));
       var sig = RJPQ.sign(extSignable(t), W.sk);
       t.signature = hex(sig); t.public_key = hex(W.pk);
       return rpc('sendRawTransaction', { tx: t });
@@ -849,7 +871,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   }
   function sendToken(ci, to, action, fee) {
     return rpc('getNonce', { address: W.address }).then(function (nv) {
-      var t = { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: '0', fee: fee.toString(), nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action };
+      var t = withFee(ci, { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: '0', fee: '0', nonce: nv.pendingNonce, timestamp: Math.floor(Date.now() / 1000), action: action }, tokSignable, BigInt(fee));
       var sig = RJPQ.sign(tokSignable(t), W.sk);
       t.signature = hex(sig); t.public_key = hex(W.pk);
       return rpc('sendRawTransaction', { tx: t });
@@ -878,12 +900,12 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         (units(d.balance) === 0n ? '<div class="notice">No balance yet? <a href="#/faucet/' + esc(W.address) + '">Get test RJC from the faucet</a></div>' : '') + '</section>' +
         card('Send RJC', '↑', '<form id="sForm" class="form" autocomplete="off">' +
         '<input class="inp" id="sTo" placeholder="Recipient (RJ…)" spellcheck="false">' +
-        '<div class="row"><input class="inp" id="sAmt" placeholder="Amount in RJC, e.g. 12.5" inputmode="decimal"' + numStyle + '><input class="inp" id="sFee" value="0.0001" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
-        '<div class="small dim">Fee in RJC (at least ' + rjv(ci.minFee) + '). It goes to the validator that produces the block.</div>' +
+        '<div class="row"><input class="inp" id="sAmt" placeholder="Amount in RJC, e.g. 12.5" inputmode="decimal"' + numStyle + '><input class="inp" id="sFee" value="' + rjv(transferFee(ci)) + '" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
+        '<div class="small dim">Fee in RJC (at least ' + rjv(needFee(ci, txSignable({ chain_id: ci.chainId, from: W.address.slice(2), to: W.address.slice(2), amount: 0, fee: 0, nonce: 0, timestamp: 0 }))) + '). ' + feeWhere(ci) + '</div>' +
         '<button class="btn" id="sBtn" type="submit">Review &amp; send</button><div class="err" id="sMsg"></div></form>') +
         '<div class="grid2">' + card('My tokens', '◈', (myToks ? '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th class="num">Balance</th></tr></thead><tbody>' + myToks + '</tbody></table></div>' : '<p class="dim small">No tokens yet.</p>') +
         (tokOpts ? '<h2 style="margin-top:18px"><span class="ic">↑</span>Send token</h2><form id="tForm" class="form" autocomplete="off"><select class="inp" id="tSym">' + tokOpts + '</select>' +
-          '<input class="inp" id="tTo" placeholder="Recipient (RJ…)" spellcheck="false"><div class="row"><input class="inp" id="tAmt" placeholder="Amount" inputmode="decimal"' + numStyle + '><input class="inp" id="tFee" value="0.0001" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
+          '<input class="inp" id="tTo" placeholder="Recipient (RJ…)" spellcheck="false"><div class="row"><input class="inp" id="tAmt" placeholder="Amount" inputmode="decimal"' + numStyle + '><input class="inp" id="tFee" value="' + rjv(transferFee(ci)) + '" inputmode="decimal" title="Fee in RJC" style="max-width:160px;font-family:var(--mono)"></div>' +
           '<button class="btn" id="tBtn" type="submit">Send token</button><div class="err" id="tMsg"></div></form>' : '')) +
         card('Create token', '✦', '<form id="kForm" class="form" autocomplete="off">' +
         '<div class="row"><input class="inp" id="kSym" placeholder="Symbol, e.g. GOLD" maxlength="10" spellcheck="false" style="max-width:180px;text-transform:uppercase"><input class="inp" id="kName" placeholder="Name, e.g. RJ Gold Token" maxlength="40" style="font-family:var(--sans)"></div>' +
@@ -918,7 +940,11 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
     if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
     if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most 8 decimals).'; return; }
-    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Fee too low – at least ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (fee === null) { m.textContent = 'Invalid fee (at most 8 decimals).'; return; }
+    // fee per byte: a transfer always has the same size, so the minimum is known before signing
+    var probe = { chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: amt.toString(), fee: '0', nonce: 0, timestamp: 0 };
+    var need = needFee(ci, txSignable(probe));
+    if (fee < need) { m.textContent = 'Fee too low – at least ' + rjv(need) + ' RJC.'; return; }
     if (!confirm('Confirm transfer\n\nTo: ' + to + '\nAmount: ' + rjv(amt) + ' RJC\nFee: ' + rjv(fee) + ' RJC\n\nA transfer cannot be reversed.')) return;
     b.disabled = true; m.textContent = 'Signing…';
     rpc('getNonce', { address: W.address }).then(function (nv) {
@@ -941,7 +967,9 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
     if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
     if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most ' + dec + ' decimals).'; return; }
-    if (fee === null || fee < units(ci.minFee)) { m.textContent = 'Fee too low – at least ' + rjv(ci.minFee) + ' RJC.'; return; }
+    if (fee === null) { m.textContent = 'Invalid fee (at most 8 decimals).'; return; }
+    var need = needFee(ci, tokSignable({ chain_id: ci.chainId, from: W.address.slice(2).toLowerCase(), to: to.slice(2).toLowerCase(), amount: '0', fee: '0', nonce: 0, timestamp: 0, action: { type: 'token_transfer', symbol: sym, amount: amt.toString() } }));
+    if (fee < need) { m.textContent = 'Fee too low – at least ' + rjv(need) + ' RJC.'; return; }
     if (!confirm('Confirm token transfer\n\nTo: ' + to + '\nAmount: ' + tokv(amt, dec) + ' ' + sym + '\nFee: ' + rjv(fee) + ' RJC\n\nThis cannot be reversed.')) return;
     b.disabled = true; m.textContent = 'Signing…';
     sendToken(ci, to, { type: 'token_transfer', symbol: sym, amount: amt.toString() }, fee).then(function (r) {
@@ -1049,6 +1077,10 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         '<dt>Signatures</dt><dd>ML-DSA-44 (NIST standard FIPS 204, post-quantum)</dd>' +
         '<dt>Hash</dt><dd>SHA-512</dd>' +
         '<dt>Tokens</dt><dd>' + fmt(i.tokens || 0) + ' · creation fee ' + rjv(i.tokenCreateFee) + ' RJC</dd>' +
+        '<dt>Fees</dt><dd>' + rjv(i.minFee) + ' RJC per transaction' + (units(i.feePerByte) > 0n ? ' + ' + rjv(i.feePerByte) + ' RJC per byte' : '') +
+          (Number(i.feeBurnPct || 0) > 0 ? ' · ' + Number(i.feeBurnPct) + ' % of every fee is burned' : '') + '</dd>' +
+        (units(i.emissionTotal) > 0n ? '<dt>Emission</dt><dd>' + rjv(i.emitted) + ' of ' + rjv(i.emissionTotal) + ' RJC paid out to validators and delegators · next 12 months ' + rjv(i.emissionNextYear) +
+          ' RJC · 10 years, each year 80 % of the year before</dd>' : '') +
         '<dt>Chain check</dt><dd>' + (v.valid ? '<span class="ok">✓ valid – ' + fmt(v.verifiedHeight) + ' blocks verified</span>' : '<span class="out">✕ ' + esc(v.error) + '</span>') + '</dd>' +
         '<dt>Version</dt><dd>' + esc(i.version) + '</dd>' +
         '</dl><div class="notice"><b>Test network:</b> run by a small set of validators. Test RJC have no value. A production network still needs more independent validators, a security audit and the legal steps (MiCA white paper).</div>');
