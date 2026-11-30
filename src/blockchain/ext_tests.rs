@@ -212,6 +212,54 @@ fn multisig_two_of_three() {
     assert_eq!(s.chain.total_supply(), 400_000_000);
 }
 
+/// An owner change that lowers the threshold must not leave already approved proposals stuck:
+/// an owner who approved before may then trigger the execution (but never approve twice otherwise)
+#[test]
+fn multisig_lowered_threshold_runs_old_proposal() {
+    let mut s = setup(false, 1);
+    let [a, b, c, d] = [&s.users[0], &s.users[1], &s.users[2], &s.users[3]].map(|k| KeyPair { public_key: k.public_key.clone(), secret_key: k.secret_key.clone() });
+    s.block(vec![t(&a, addr(&a), TxAction::MultisigCreate { owners: vec![addr(&a), addr(&b), addr(&c)], threshold: 3 }, 10, 0)]).unwrap();
+    let w = msig_address("test", &addr(&a), 0);
+    let mut fund = Transaction::new("test", addr(&d), w, 50_000, 1, 0);
+    fund.sign(&d).unwrap();
+    s.block(vec![fund]).unwrap();
+    let exp = s.time() + 3600;
+    // P1: pay d, approved by a (proposer) and b → 2 of 3, open
+    let pay = MsigOp::Transfer { asset: "RJC".into(), to: addr(&d), amount: 1_000 };
+    let na = s.nonce(&a);
+    s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: pay, expires: exp, reference: String::new() }, 1, na)]).unwrap();
+    let p1 = msig_proposal_id("test", &addr(&a), na);
+    let nb = s.nonce(&b);
+    s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: p1 }, 1, nb)]).unwrap();
+    assert_eq!(s.chain.x.proposals[&p1].state, "open");
+    // b may not approve again while the threshold is not reached
+    let nb = s.nonce(&b);
+    assert!(s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: p1 }, 1, nb)]).is_err(), "double approval below threshold");
+    // P2: owners → a, b with threshold 2 (needs all 3 today)
+    let set = MsigOp::SetOwners { owners: vec![addr(&a), addr(&b)], threshold: 2 };
+    let na = s.nonce(&a);
+    s.block(vec![t(&a, w, TxAction::MultisigPropose { wallet: w, op: set, expires: exp, reference: String::new() }, 1, na)]).unwrap();
+    let p2 = msig_proposal_id("test", &addr(&a), na);
+    let nb = s.nonce(&b);
+    s.block(vec![t(&b, w, TxAction::MultisigApprove { proposal: p2 }, 1, nb)]).unwrap();
+    let nc = s.nonce(&c);
+    s.block(vec![t(&c, w, TxAction::MultisigApprove { proposal: p2 }, 1, nc)]).unwrap();
+    assert_eq!(s.chain.x.wallets[&w].threshold, 2);
+    // P1 now has 2 of 2 current owners, but every current owner already approved it.
+    // c is no longer an owner and cannot trigger it
+    let nc = s.nonce(&c);
+    assert!(s.block(vec![t(&c, w, TxAction::MultisigApprove { proposal: p1 }, 1, nc)]).is_err(), "former owner");
+    let before = s.chain.get_balance(&addr(&d));
+    let na = s.nonce(&a);
+    s.block(vec![t(&a, w, TxAction::MultisigApprove { proposal: p1 }, 1, na)]).unwrap();
+    assert_eq!(s.chain.x.proposals[&p1].state, "executed");
+    assert_eq!(s.chain.x.proposals[&p1].approvals, vec![addr(&a), addr(&b)], "no duplicate approval recorded");
+    assert_eq!(s.chain.get_balance(&addr(&d)), before + 1_000);
+    assert_eq!(s.chain.x.wallets[&w].open_proposals, 0);
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.latest_block().hash, s.chain.latest_block().hash);
+}
+
 #[test]
 fn multisig_validation() {
     let k = KeyPair::generate();
@@ -550,6 +598,95 @@ fn random_ext_transactions_keep_state_consistent() {
     assert_eq!(again.x.pools, s.chain.x.pools);
     assert_eq!(again.x.stakes, s.chain.x.stakes);
     assert_eq!(again.x.delegations, s.chain.x.delegations);
+}
+
+/// Supply bookkeeping over random transactions of every kind with emission, fee per byte and fee
+/// burn switched on: after every block  total RJC = genesis RJC + emitted so far − burned so far.
+/// (Slashing is left out: it burns by design and has its own test.)
+#[test]
+fn supply_equals_genesis_plus_emission_minus_burn() {
+    let mut s = setup_cfg(true, 1, false, |g| {
+        g.fee_per_byte = 5;
+        g.fee_burn_pct = 30;
+        g.staking.as_mut().unwrap().emission_total = 10_000_000_000_000;
+    });
+    for u in s.users.clone_keys() { s.vals.push(u); }
+    let ks = s.users.clone_keys();
+    let mut rng = 0xD1B54A32D192ED03u64;
+    let mut next = move |n: u64| { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; rng % n.max(1) };
+    let genesis_ts = s.chain.blocks[0].timestamp;
+    let supply0 = s.chain.total_supply();
+    let mut burned: u64 = 0;
+    // after a successful block: add its burn and compare
+    let check = |s: &S, burned: u64| {
+        let emitted = s.chain.genesis.emitted_at(s.time()) - s.chain.genesis.emitted_at(genesis_ts);
+        assert_eq!(s.chain.total_supply(), supply0 + emitted - burned, "supply != genesis + emitted − burned at height {}", s.chain.height());
+    };
+    let fee = |next: &mut dyn FnMut(u64) -> u64| 30_000 + next(20_000);
+    let mk = |k: &KeyPair, to: Address, action: TxAction, fee: u64, n: u64| -> Transaction { t(k, to, action, fee, n) };
+    // a token and a pool so swaps and liquidity have something to work on
+    let f = fee(&mut next);
+    s.block(vec![mk(&ks[0], addr(&ks[0]), TxAction::TokenCreate { symbol: "TT".into(), name: "T".into(), decimals: 2, supply: 50_000_000, mintable: true }, f.max(10), 0)]).unwrap();
+    burned += s.chain.genesis.fee_burn(f.max(10));
+    let f = fee(&mut next);
+    s.block(vec![mk(&ks[0], addr(&ks[0]), TxAction::PoolAdd { symbol: "TT".into(), rjc: 5_000_000, token_max: 5_000_000, min_shares: 1, deadline: i64::MAX }, f, 1)]).unwrap();
+    burned += s.chain.genesis.fee_burn(f);
+    check(&s, burned);
+    let secret = b"rj-secret".to_vec();
+    let mut locks: Vec<(Hash, usize)> = vec![];
+    let v0 = addr(&s.vals[0]);
+    let mut ok = 0;
+    for _round in 0..80 {
+        let i = next(4) as usize;
+        let k = &ks[i];
+        let me = addr(k);
+        let n = s.chain.get_nonce(&me);
+        let amt = 1 + next(2_000_000);
+        let other = addr(&ks[(i + 1) % 4]);
+        let target = if next(2) == 0 { v0 } else { other };
+        let (to, action) = match next(13) {
+            0 => (me, TxAction::Swap { symbol: "TT".into(), sell_rjc: next(2) == 0, amount_in: amt, min_out: 0, deadline: i64::MAX }),
+            1 => (me, TxAction::PoolAdd { symbol: "TT".into(), rjc: amt, token_max: amt * 2, min_shares: 0, deadline: i64::MAX }),
+            2 => (me, TxAction::PoolRemove { symbol: "TT".into(), shares: 1 + next(2_000_000), min_rjc: 0, min_token: 0, deadline: i64::MAX }),
+            3 => (me, TxAction::Stake { amount: amt }),
+            4 => (me, TxAction::Unstake { amount: amt }),
+            5 => (me, TxAction::Withdraw),
+            6 => (target, TxAction::Delegate { amount: amt }),
+            7 => (target, TxAction::Undelegate { amount: 1 + next(amt) }),
+            8 => (target, TxAction::WithdrawDelegation),
+            9 => (me, TxAction::SetCommission { bps: next(3000) as u16 }),
+            10 => (other, TxAction::HtlcLock { asset: "RJC".into(), amount: amt, hashlock: sha256(&secret).to_vec(), timelock: s.time() + 120 }),
+            11 if !locks.is_empty() => {
+                let (id, who) = locks[next(locks.len() as u64) as usize];
+                if who != i { continue; }
+                (me, TxAction::HtlcClaim { id, preimage: secret.clone() })
+            }
+            _ => (other, TxAction::TransferMemo { memo: "m".into() }),
+        };
+        let f = fee(&mut next);
+        let mut x = mk(k, to, action.clone(), f, n);
+        if matches!(action, TxAction::TransferMemo { .. }) {
+            x = Transaction::new_token("test", me, other, action.clone(), f, n);
+            x.amount = amt;
+            x.sign(k).unwrap();
+        }
+        assert!(x.fee >= s.chain.genesis.required_fee(&x), "test fee too low for {} bytes", x.size());
+        if s.block(vec![x]).is_ok() {
+            ok += 1;
+            burned += s.chain.genesis.fee_burn(f);
+            if let TxAction::HtlcLock { .. } = action { locks.push((htlc_id("test", &me, n), (i + 1) % 4)); }
+        }
+        check(&s, burned);
+    }
+    assert!(ok > 30, "enough valid transactions ({})", ok);
+    assert!(burned > 0 && s.chain.genesis.emitted_at(s.time()) > 0);
+    // the mix really covered the paths that move RJC in and out of locks and pools
+    assert!(s.chain.htlcs.values().any(|h| h.state == "claimed"), "an HTLC was claimed");
+    assert!(s.chain.htlcs.values().any(|h| h.state == "open"), "an HTLC is still locked");
+    assert!(s.chain.x.delegations.values().any(|d| d.shares > 0), "a delegation exists");
+    assert!(s.chain.x.pools["TT"].rjc != 5_000_000, "the pool was traded");
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.total_supply(), s.chain.total_supply());
 }
 
 #[test]

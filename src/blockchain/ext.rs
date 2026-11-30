@@ -305,9 +305,16 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
                 return bad("Only an owner may approve");
             }
             if p.approvals.contains(&tx.from) {
-                return bad("Already approved");
+                // An owner who already approved may only trigger the execution: needed when an owner
+                // change lowered the threshold after the approvals were given – otherwise nobody
+                // could ever run the proposal (all current owners approved, no new approval possible)
+                let n = p.approvals.iter().filter(|a| w.owners.contains(a)).count();
+                if n < w.threshold as usize {
+                    return bad("Already approved");
+                }
+            } else {
+                p.approvals.push(tx.from);
             }
-            p.approvals.push(tx.from);
             try_execute(c, l, &mut w, &mut p)?;
             l.x.wallets.insert(p.wallet, w);
             l.x.proposals.insert(p.id, p);

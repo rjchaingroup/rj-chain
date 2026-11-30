@@ -27,4 +27,10 @@ path = "fuzz_targets/tx_json.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "apply_txs"
+path = "fuzz_targets/apply_txs.rs"
+test = false
+doc = false
+
 [workspace]

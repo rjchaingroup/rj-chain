@@ -1,0 +1,29 @@
+# Weekly update proposals for the GitHub Actions (pinned to commit hashes) and the Rust crates.
+# cooldown: a new release is only proposed after 7 days – a hijacked release is usually found
+# and pulled within that time.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"
+  - package-ecosystem: "cargo"
+    directories:
+      - "/"
+      - "/fuzz"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      crates:
+        update-types:
+          - "minor"
+          - "patch"
