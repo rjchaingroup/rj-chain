@@ -177,6 +177,12 @@ pub enum TxAction {
     /// Validator (`to` = sender): commission in basis points (100 = 1 %) on the delegators' part of
     /// its fees. A raise takes effect only after the unbonding period, so delegators can leave first.
     SetCommission { bps: u16 },
+    /// Governance: propose a parameter change or an upgrade signal (`to` = sender). Needs at least
+    /// min_stake of own or delegated stake and the token creation fee. Id = gov::proposal_id(chain_id, from, nonce).
+    GovPropose { change: crate::blockchain::gov::GovChange, title: String },
+    /// Governance: vote yes / no / abstain (`to` = sender); a later vote replaces the earlier one.
+    /// Weight = own bonded stake + delegations, counted when the vote ends.
+    GovVote { proposal: Hash, choice: crate::blockchain::gov::GovChoice },
 }
 
 /// Highest commission (100 %)
@@ -338,6 +344,8 @@ impl TxAction {
             TxAction::Undelegate { .. } => "undelegate",
             TxAction::WithdrawDelegation => "withdraw_delegation",
             TxAction::SetCommission { .. } => "set_commission",
+            TxAction::GovPropose { .. } => "gov_propose",
+            TxAction::GovVote { .. } => "gov_vote",
         }
     }
     /// Actions added with rj-testnet-3 (multisig, DEX, owner change, staking)
@@ -758,11 +766,21 @@ impl Transaction {
                     return bad("Commission above 100 %");
                 }
             }
+            TxAction::GovPropose { change, title } => {
+                if title.trim().is_empty() || title.len() > crate::blockchain::gov::GOV_MAX_TITLE || title.chars().any(|c| c.is_control()) {
+                    return bad("Proposal title: 1-128 bytes, no control characters");
+                }
+                if let Err(e) = crate::blockchain::gov::check_change(change) {
+                    return Err(RJError::InvalidTransaction(e));
+                }
+            }
+            TxAction::GovVote { .. } => {}
             TxAction::Withdraw | TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. } => {}
             _ => unreachable!(),
         }
         if matches!(self.action, TxAction::PoolAdd { .. } | TxAction::PoolRemove { .. } | TxAction::Swap { .. }
-            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw | TxAction::RandaoCommit { .. } | TxAction::SetCommission { .. }) && self.to != self.from {
+            | TxAction::Stake { .. } | TxAction::Unstake { .. } | TxAction::Withdraw | TxAction::RandaoCommit { .. } | TxAction::SetCommission { .. }
+            | TxAction::GovPropose { .. } | TxAction::GovVote { .. }) && self.to != self.from {
             return bad("'to' must be the sender");
         }
         Ok(())

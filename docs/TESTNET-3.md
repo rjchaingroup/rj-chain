@@ -120,6 +120,50 @@ Anyone can bond RJC with a validator without running a node:
   `emissionNextYear`; the explorer shows them on the About page.
 - All three fields are left out of the genesis hash when 0, so testnet-2 keeps its hash.
 
+## Governance (since v0.7)
+
+Stake-weighted on-chain votes, as in section 11 of the white paper. Enable it in the genesis:
+
+    rj-chain genesis … --pos-stake … --gov-voting-secs 604800
+        [--gov-quorum-pct 40 --gov-param-delay-secs 172800 --gov-upgrade-delay-secs 1209600]
+
+- **What can be voted on**:
+  - **Parameter changes** from a fixed list with fixed bounds: `min_fee` (≤ 10 RJC),
+    `fee_per_byte` (≤ 0.01 RJC), `fee_burn_pct`, `token_create_fee` (≤ 10,000 RJC),
+    `min_stake`, `max_validators` (1–1,000), `unbonding_secs` (1–90 days), `slash_pct`
+    (1–100) and `reporter_pct`.
+  - **Upgrade signals**: "version X activates at block H". They change no code. Operators update
+    their nodes, and the signal fixes the height.
+- **What can never be voted on**: the 1 billion cap, the emission, block time, era length,
+  finality rules, the signature scheme, allocations and vesting. None of them is in the list.
+- **Who votes**: everyone with stake, with own bonded stake plus the value of their delegations.
+  A delegator's vote is its own; a validator never votes for its delegators. Locked vesting
+  coins cannot be bonded, so they carry no votes. Coins in unbonding carry no votes either.
+- **Proposing** needs at least `min_stake` of own or delegated stake and the token creation fee
+  as the fee. At most 16 proposals can be in voting at once.
+- **Result**: the weights are counted when the vote ends, so every coin counts once, where it is
+  bonded at that moment. A later vote replaces an earlier one.
+  - Quorum: yes + no + abstain ≥ 40 % of the total stake.
+  - Parameter changes need more yes than no and take effect 48 h after the vote.
+  - Upgrades need more than 2/3 yes. Their height must leave at least 14 days after the vote.
+- **Network identity**: the genesis never changes, so its hash stays the network's identity.
+  The rules in force (`chain.rules`) are the genesis plus every executed change. Every node
+  recomputes them from the blocks, so a restart or a replay always reaches the same rules.
+- **Bounds**: the parameter limits keep the chain usable whatever a vote decides. At most
+  10 RJC + 0.01 RJC per byte means a vote never costs more than about 60 RJC.
+- **CLI**:
+  - `rj-cli gov` shows the rules, the parameters (in force and in the genesis), the proposals
+    with a live count and your voting power.
+  - `rj-cli gov-show ID` shows one proposal with its votes.
+  - `rj-cli gov-param NAME VALUE --title "…"` and `rj-cli gov-upgrade VERSION HEIGHT --title "…"`
+    create proposals.
+  - `rj-cli gov-vote ID yes|no|abstain` votes.
+- **RPC**: `getGovernance` (with `address` for its voting power) and `getGovProposal`.
+  `getChainInfo` and `getValidators` show the values in force.
+- **Local test**:
+
+      RJ_GENESIS_EXTRA="--gov-voting-secs 60 --gov-param-delay-secs 10" scripts/local-testnet.sh start DIR
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

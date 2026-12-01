@@ -57,7 +57,8 @@ jobs:
           cd fuzz
           cargo +nightly fuzz run decode_blocks -- -max_total_time=120
           cargo +nightly fuzz run tx_json -- -max_total_time=120
-          cargo +nightly fuzz run apply_txs -- -max_total_time=300 -max_len=600
+          mkdir -p corpus/apply_txs
+          cargo +nightly fuzz run apply_txs corpus/apply_txs seeds/apply_txs -- -max_total_time=300 -max_len=600
 
   # the real thing: join the public testnet from a fresh machine and reach the final block
   sync:

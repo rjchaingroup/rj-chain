@@ -4,6 +4,7 @@
 #   scripts/local-testnet.sh stop DIR      stop all nodes
 #   scripts/local-testnet.sh status DIR    height / final height of each node
 # Creates three funded test wallets DIR/u1.json … u3.json (1 000 000 test RJC each).
+# Extra genesis flags: RJ_GENESIS_EXTRA="--gov-voting-secs 60 --gov-param-delay-secs 10" scripts/local-testnet.sh start DIR
 set -euo pipefail
 cmd=${1:-}; D=${2:-}
 [ -n "$cmd" ] && [ -n "$D" ] || { echo "usage: $0 start|stop|status DIR"; exit 2; }
@@ -16,7 +17,7 @@ start)
     for u in u1 u2 u3; do "$B/rj-cli" --wallet "$D/$u.json" new >/dev/null; done
     A=(); for u in u1 u2 u3; do A+=(--alloc "$("$B/rj-cli" --wallet "$D/$u.json" address | grep -o 'RJ[0-9a-f]*'):1000000"); done
     "$B/rj-chain" testnet --nodes $N --out "$D" --chain-id rj-local-3 --block-time 1 \
-      --pos-stake 100000 --min-stake 10000 --era-blocks 20 --unbonding-secs 60 "${A[@]}"
+      --pos-stake 100000 --min-stake 10000 --era-blocks 20 --unbonding-secs 60 "${A[@]}" ${RJ_GENESIS_EXTRA:-}
   fi
   : > "$D/pids"
   for i in $(seq 1 $N); do

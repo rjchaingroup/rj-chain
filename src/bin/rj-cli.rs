@@ -306,6 +306,41 @@ enum Commands {
         #[arg(long)]
         address: Option<String>,
     },
+    /// Governance: rules, parameters in force, proposals and your voting power
+    Gov {
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// Governance: one proposal with its votes
+    GovShow { id: String },
+    /// Governance: propose a parameter change, e.g. gov-param fee_per_byte 2 --title "…"
+    /// (value in the parameter's unit: smallest RJC units, seconds, percent or count – see `gov`).
+    /// Needs min_stake of own or delegated stake; the fee is the token creation fee.
+    GovParam {
+        name: String,
+        value: u64,
+        #[arg(long)]
+        title: String,
+        /// default: the token creation fee of the network
+        #[arg(long)]
+        fee: Option<String>,
+    },
+    /// Governance: signal that software version VERSION activates at block HEIGHT (needs > 2/3 yes)
+    GovUpgrade {
+        version: String,
+        height: u64,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        fee: Option<String>,
+    },
+    /// Governance: vote yes, no or abstain (a later vote replaces the earlier one)
+    GovVote {
+        id: String,
+        choice: String,
+        #[arg(long, default_value = "0.0001")]
+        fee: String,
+    },
 }
 
 fn parse_addrs(s: &str) -> Result<Vec<[u8; 32]>, String> {
@@ -342,11 +377,13 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
         | Commands::MultisigPay { .. } | Commands::MultisigMint { .. } | Commands::MultisigOwners { .. } | Commands::MultisigApprove { .. }
         | Commands::MultisigCancel { .. } | Commands::Pools | Commands::PoolAdd { .. } | Commands::PoolRemove { .. } | Commands::Swap { .. }
         | Commands::Validators | Commands::Stake { .. } | Commands::Unstake { .. } | Commands::Withdraw { .. } | Commands::StakePayout { .. }
-        | Commands::Delegate { .. } | Commands::Undelegate { .. } | Commands::WithdrawDelegation { .. } | Commands::SetCommission { .. } | Commands::Delegations { .. });
+        | Commands::Delegate { .. } | Commands::Undelegate { .. } | Commands::WithdrawDelegation { .. } | Commands::SetCommission { .. } | Commands::Delegations { .. }
+        | Commands::Gov { .. } | Commands::GovShow { .. } | Commands::GovParam { .. } | Commands::GovUpgrade { .. } | Commands::GovVote { .. });
     if !is_ext {
         return None;
     }
-    let needs_wallet = !matches!(cli.command, Commands::Multisig { .. } | Commands::Pools | Commands::Validators | Commands::Delegations { address: Some(_) });
+    let needs_wallet = !matches!(cli.command, Commands::Multisig { .. } | Commands::Pools | Commands::Validators | Commands::Delegations { address: Some(_) }
+        | Commands::Gov { address: Some(_) } | Commands::GovShow { .. });
     let kp = if needs_wallet {
         match load_wallet(&cli.wallet) { Some(k) => Some(k), None => return Some(Err(String::new())) }
     } else { None };
@@ -521,6 +558,44 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
                 let a = match address { Some(a) => a.trim().to_string(), None => address_to_string(&me) };
                 let v = call(rpc, "getDelegations", json!({ "address": a })).await?;
                 print(&v);
+            }
+            Commands::Gov { address } => {
+                let a = match address { Some(a) => a.trim().to_string(), None => address_to_string(&me) };
+                let v = call(rpc, "getGovernance", json!({ "address": a })).await?;
+                print(&v);
+            }
+            Commands::GovShow { id } => {
+                let v = call(rpc, "getGovProposal", json!({ "id": id.trim() })).await?;
+                print(&v);
+            }
+            Commands::GovParam { name, value, title, fee } | Commands::GovUpgrade { version: name, height: value, title, fee } => {
+                use rj_chain::blockchain::gov::GovChange;
+                let change = if matches!(cli.command, Commands::GovParam { .. }) {
+                    GovChange::Param { name: name.trim().to_string(), value: *value }
+                } else {
+                    GovChange::Upgrade { name: name.trim().to_string(), height: *value }
+                };
+                rj_chain::blockchain::gov::check_change(&change)?;
+                let fee = creation_fee(rpc, fee).await?;
+                let n = call(rpc, "getNonce", json!({ "address": address_to_string(&me) })).await?;
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::GovPropose { change, title: title.clone() }, fee).await?;
+                let info = call(rpc, "getChainInfo", json!({})).await?;
+                let pid = n["pendingNonce"].as_u64().or_else(|| n["nonce"].as_u64()).map(|n| rj_chain::blockchain::gov::proposal_id(info["chainId"].as_str().unwrap_or(""), &me, n).to_hex());
+                println!("🗳  Proposal sent{}", pid.map(|p| format!(" – id {}", p)).unwrap_or_default());
+                tx_line(&v);
+            }
+            Commands::GovVote { id, choice, fee } => {
+                use rj_chain::blockchain::gov::GovChoice;
+                let proposal = rj_chain::Hash::from_hex(id.trim()).ok_or("invalid proposal id")?;
+                let choice = match choice.trim().to_lowercase().as_str() {
+                    "yes" | "y" => GovChoice::Yes,
+                    "no" | "n" => GovChoice::No,
+                    "abstain" | "a" => GovChoice::Abstain,
+                    _ => return Err("choice must be yes, no or abstain".into()),
+                };
+                let v = submit_token(rpc, kp.as_ref().unwrap(), me, TxAction::GovVote { proposal, choice }, fee_of(fee)?).await?;
+                println!("🗳  Vote {:?} sent", choice);
+                tx_line(&v);
             }
             _ => unreachable!(),
         }

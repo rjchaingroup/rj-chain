@@ -89,6 +89,9 @@ pub struct Blockchain {
     /// RANDAO mix after each block (index = height; [0] = before block 1)
     pub mixes: Vec<Hash>,
     pub genesis: GenesisConfig,
+    /// The rules in force: the genesis plus the parameter changes passed by governance so far.
+    /// Every check uses these; `genesis` itself never changes (its hash identifies the network).
+    pub rules: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
 }
@@ -146,6 +149,9 @@ impl Blockchain {
             // the emission is reserved up front, so it always fits under the cap
             total = total.checked_add(st.emission_total).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
         }
+        if cfg.staking.as_ref().and_then(|s| s.gov.as_ref()).is_some_and(|g| !g.is_valid()) {
+            return Err(RJError::ConsensusError("Invalid governance config (voting 60 s-90 days, quorum 1-100 %, delays 0-365 days)".into()));
+        }
         if cfg.fee_burn_pct > 100 {
             return Err(RJError::ConsensusError("fee_burn_pct must be 0–100".into()));
         }
@@ -164,6 +170,7 @@ impl Blockchain {
             x,
             vsets: vec![(1, cfg.initial_validators())],
             mixes: vec![mix0],
+            rules: cfg.clone(),
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
@@ -314,6 +321,24 @@ impl Blockchain {
                 let k = (tx.from, tx.to);
                 if let Some(d) = diff.x.delegations.get(&k).or_else(|| self.x.delegations.get(&k)) { l.x.delegations.insert(k, d.clone()); }
             }
+            TxAction::GovPropose { .. } | TxAction::GovVote { .. } => {
+                // voting weight: own stake + every delegation of the sender with its validator's pool
+                stake(l, tx.from);
+                let mine = |m: &HashMap<(Address, Address), ext::Delegation>| m.iter().filter(|((d, _), _)| *d == tx.from).map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
+                let mut dels = mine(&self.x.delegations);
+                dels.extend(mine(&diff.x.delegations)); // diff entries come last → they win
+                for (k, d) in dels {
+                    stake(l, k.1);
+                    l.x.delegations.insert(k, d);
+                }
+                if let TxAction::GovVote { proposal, .. } = &tx.action {
+                    if let Some(p) = diff.x.gov.get(proposal).or_else(|| self.x.gov.get(proposal)) { l.x.gov.insert(*proposal, p.clone()); }
+                } else {
+                    let id = crate::blockchain::gov::proposal_id(&tx.chain_id, &tx.from, tx.nonce);
+                    if let Some(p) = diff.x.gov.get(&id).or_else(|| self.x.gov.get(&id)) { l.x.gov.insert(id, p.clone()); }
+                    l.x.gov_open = diff.x.gov_open.or(self.x.gov_open);
+                }
+            }
             TxAction::SlashVotes { a, .. } => stake(l, public_key_to_address(&a.validator)),
             TxAction::SlashBlocks { a, .. } => stake(l, public_key_to_address(&a.producer)),
             _ => {}
@@ -339,7 +364,7 @@ impl Blockchain {
         v
     }
     fn ctx(&self, height: u64, time: i64) -> ext::Ctx<'_> {
-        ext::Ctx { g: &self.genesis, height, time, set: self.validators_at(height), genesis_hash: &self.blocks[0].hash }
+        ext::Ctx { g: &self.rules, height, time, set: self.validators_at(height), genesis_hash: &self.blocks[0].hash }
     }
     /// Validator set that verifies the block at `height`
     pub fn validators_at(&self, height: u64) -> &ValidatorSet {
@@ -724,6 +749,8 @@ impl Blockchain {
             mix = crate::consensus::randao::mix(&mix, &r);
         }
         self.mixes.push(mix);
+        // governance: close ended votes, let passed parameter changes take effect (for the next block)
+        crate::blockchain::gov::end_of_block(&mut self.rules, &mut self.x, block.height, block.timestamp);
         for (i, h) in tx_hashes.into_iter().enumerate() {
             self.tx_index.insert(h, (block.height, i));
         }
@@ -740,7 +767,7 @@ impl Blockchain {
                 self.mark_inactive(st.era_blocks);
             }
             if era_end || slashed {
-                if let Some(set) = ext::compute_set(&self.genesis, &self.x.stakes) {
+                if let Some(set) = ext::compute_set(&self.rules, &self.x.stakes) {
                     if &set != self.validators_at(height + 1) {
                         self.vsets.push((height + 1, set));
                     }
@@ -1000,6 +1027,7 @@ mod tests {
     fn test_wrong_chain_id_and_min_fee() {
         let mut s = setup();
         s.chain.genesis.min_fee = 5;
+        s.chain.rules.min_fee = 5;
         let mut other = Transaction::new("other-net", public_key_to_address(&s.alice.public_key), [7u8; 32], 10, 5, 0);
         other.sign(&s.alice).unwrap();
         assert!(produce(&mut s, vec![other], vec![]).is_err(), "andere Kette");

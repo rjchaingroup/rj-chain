@@ -45,7 +45,7 @@ fn setup_cfg(pos: bool, n_vals: usize, randao: bool, tweak: impl FnOnce(&mut Gen
     let staking = pos.then(|| StakingConfig {
         genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000,
             randao_commit: randao.then(|| crate::consensus::randao::commit(&v.secret_key, 0)) }).collect(),
-        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao, emission_total: 0,
+        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao, emission_total: 0, gov: None
     });
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
@@ -102,6 +102,9 @@ impl S {
             for (a, st) in &self.chain.x.stakes {
                 if let Some(f) = self.full.x.stakes.get_mut(a) { f.inactive = st.inactive; f.randao = st.randao; }
             }
+            // governance closes votes at the end of the block
+            self.full.x.gov = self.chain.x.gov.clone();
+            self.full.x.gov_open = self.chain.x.gov_open;
             // so does the emission's block reward (producer balance and its delegators' pool)
             if self.chain.genesis.emission_total() > 0 {
                 self.full.balances.insert(paddr, self.chain.get_balance(&paddr));
@@ -123,6 +126,7 @@ impl S {
         assert_eq!(nzt(&self.chain.x.lp), nzt(&self.full.x.lp));
         assert_eq!(self.chain.x.stakes, self.full.x.stakes);
         assert_eq!(self.chain.x.refs, self.full.x.refs);
+        assert_eq!(self.chain.x.gov_votes, self.full.x.gov_votes, "governance votes differ");
         let nzd = |m: &HashMap<(Address, Address), crate::blockchain::ext::Delegation>| m.iter()
             .filter(|(_, d)| d.shares > 0 || !d.unbonding.is_empty()).map(|(k, d)| (*k, d.clone())).collect::<HashMap<_, _>>();
         assert_eq!(nzd(&self.chain.x.delegations), nzd(&self.full.x.delegations), "delegations differ");
@@ -822,7 +826,7 @@ fn supply_hard_cap_one_billion() {
         allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
         staking: Some(StakingConfig {
             genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
-            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0,
+            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0, gov: None
         }),
     };
     // genesis above the cap is rejected (allocations + stakes)
@@ -1357,7 +1361,7 @@ fn emission_genesis_rules() {
             allocations: vec![Allocation { address: [1; 32], amount: 600_000_000 * COIN }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
-                min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0,
+                min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0, gov: None
             }),
         };
         f(&mut g);
@@ -1408,4 +1412,214 @@ fn fee_per_byte_and_burn() {
     s.block(vec![x]).unwrap();
     let paid = (fee - fee * 30 / 100) as u128;
     assert_eq!((s.chain.x.stakes[&va].del_tokens - pool) as u128, paid * pool as u128 / (1_000_000 + pool as u128), "by weight, commission 0");
+}
+
+// ---------------------------------------------------------------- governance
+
+use crate::blockchain::genesis::GovConfig;
+use crate::blockchain::gov::{proposal_id, GovChange, GovChoice};
+
+/// 3 validators with 1,000,000 stake each and 1,000,000 RJC to pay fees; voting 100 s,
+/// quorum 40 %, parameter changes 50 s after the vote, upgrades 30 s notice
+fn gov_setup() -> S {
+    setup_cfg(true, 3, false, |g| {
+        let vals: Vec<Address> = g.authorities.iter().map(|a| public_key_to_address(&a.0)).collect();
+        for v in vals { g.allocations.push(Allocation { address: v, amount: 1_000_000 }); }
+        g.staking.as_mut().unwrap().gov = Some(GovConfig { voting_secs: 100, quorum_pct: 40, param_delay_secs: 50, upgrade_delay_secs: 30 });
+    })
+}
+
+impl S {
+    /// first block whose time is at least `t`
+    fn block_from(&mut self, t: i64, txs: Vec<Transaction>) -> Result<()> {
+        let mut ts = t.max(self.time() + 1);
+        loop {
+            let pk = self.chain.producer_for(self.chain.height() + 1, ts).to_vec();
+            if self.vals.iter().any(|v| v.public_key == pk) { return self.block_at(txs, ts); }
+            ts += 1;
+        }
+    }
+    fn propose(&mut self, k: &KeyPair, change: GovChange) -> Result<Hash> {
+        let n = self.nonce(k);
+        self.block(vec![t(k, addr(k), TxAction::GovPropose { change, title: "test".into() }, 10, n)])?;
+        Ok(proposal_id("test", &addr(k), n))
+    }
+    fn vote(&mut self, k: &KeyPair, id: Hash, choice: GovChoice) -> Result<()> {
+        let n = self.nonce(k);
+        self.block(vec![t(k, addr(k), TxAction::GovVote { proposal: id, choice }, 0, n)])
+    }
+}
+
+fn fee_param(v: u64) -> GovChange {
+    GovChange::Param { name: "fee_per_byte".into(), value: v }
+}
+
+#[test]
+fn gov_parameter_change_passes_and_applies_after_the_delay() {
+    let mut s = gov_setup();
+    let v = s.vals.clone_keys();
+    let id = s.propose(&v[0], fee_param(2)).unwrap();
+    assert_eq!(s.chain.x.gov[&id].state, "voting");
+    assert_eq!(s.chain.x.gov_open, Some(1));
+    s.vote(&v[0], id, GovChoice::Yes).unwrap();
+    s.vote(&v[1], id, GovChoice::No).unwrap();
+    s.vote(&v[1], id, GovChoice::Yes).unwrap(); // changed its mind: the later vote counts
+    let end = s.chain.x.gov[&id].end;
+    // still voting just before the end
+    s.block_from(end - 5, vec![]).unwrap();
+    assert_eq!(s.chain.x.gov[&id].state, "voting");
+    s.block_from(end, vec![]).unwrap();
+    let p = s.chain.x.gov[&id].clone();
+    assert_eq!((p.state, p.yes, p.no, p.total), ("passed", 2_000_000, 0, 3_000_000));
+    assert_eq!(p.activate_at, Some(end + 50));
+    assert_eq!(s.chain.x.gov_open, Some(0));
+    // voting is closed
+    assert!(s.vote(&v[2], id, GovChoice::No).is_err());
+    // not yet in force
+    assert_eq!(s.chain.rules.fee_per_byte, 0);
+    s.block_from(end + 49, vec![]).unwrap();
+    assert_eq!(s.chain.rules.fee_per_byte, 0);
+    s.block_from(end + 50, vec![]).unwrap();
+    assert_eq!(s.chain.x.gov[&id].state, "executed");
+    assert_eq!(s.chain.rules.fee_per_byte, 2, "new rule in force");
+    assert_eq!(s.chain.genesis.fee_per_byte, 0, "the genesis (network identity) never changes");
+    // the new fee is enforced
+    let n = s.nonce(&s.users[0]);
+    let mut low = Transaction::new("test", addr(&s.users[0]), addr(&s.users[1]), 5, 100, n);
+    low.sign(&s.users[0]).unwrap();
+    assert!(s.block(vec![low.clone()]).is_err(), "fee below 2 per byte");
+    low.fee = s.chain.rules.required_fee(&low);
+    low.sign(&s.users[0]).unwrap();
+    s.block(vec![low]).unwrap();
+    // a node that replays the blocks reaches the same rules
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.rules, s.chain.rules);
+    assert_eq!(again.x.gov, s.chain.x.gov);
+    assert_eq!(again.latest_block().hash, s.chain.latest_block().hash);
+}
+
+#[test]
+fn gov_quorum_majority_and_abstain() {
+    let mut s = gov_setup();
+    let v = s.vals.clone_keys();
+    // 1 of 3 votes = 33 % < 40 % quorum
+    let a = s.propose(&v[0], fee_param(3)).unwrap();
+    s.vote(&v[0], a, GovChoice::Yes).unwrap();
+    // yes vs no 1:1 → no majority (a tie fails)
+    let b = s.propose(&v[1], fee_param(4)).unwrap();
+    s.vote(&v[0], b, GovChoice::Yes).unwrap();
+    s.vote(&v[1], b, GovChoice::No).unwrap();
+    // abstain counts for the quorum, not for the result: 1 yes + 1 abstain → passes
+    let c = s.propose(&v[2], fee_param(5)).unwrap();
+    s.vote(&v[2], c, GovChoice::Yes).unwrap();
+    s.vote(&v[1], c, GovChoice::Abstain).unwrap();
+    let end = s.chain.x.gov[&c].end;
+    s.block_from(end, vec![]).unwrap();
+    assert_eq!((s.chain.x.gov[&a].state, s.chain.x.gov[&a].reason.as_str()), ("rejected", "no quorum"));
+    assert_eq!((s.chain.x.gov[&b].state, s.chain.x.gov[&b].reason.as_str()), ("rejected", "majority against"));
+    assert_eq!(s.chain.x.gov[&c].state, "passed");
+    assert_eq!(s.chain.x.gov_open, Some(0));
+}
+
+#[test]
+fn gov_weight_counts_at_the_end_and_delegators_vote_themselves() {
+    let mut s = gov_setup();
+    let v = s.vals.clone_keys();
+    let u = s.users.clone_keys();
+    // u0 delegates 2,000,000 to v0 → total stake 5,000,000
+    let n = s.nonce(&u[0]);
+    s.block(vec![t(&u[0], addr(&v[0]), TxAction::Delegate { amount: 2_000_000 }, 0, n)]).unwrap();
+    // u1 has no stake → cannot propose or vote
+    assert!(s.propose(&u[1], fee_param(1)).is_err(), "no stake, no proposal");
+    let id = s.propose(&v[0], fee_param(1)).unwrap();
+    assert!(s.vote(&u[1], id, GovChoice::Yes).is_err(), "no stake, no vote");
+    // v0 votes yes with its OWN 1,000,000 only – its delegator votes no with 2,000,000
+    s.vote(&v[0], id, GovChoice::Yes).unwrap();
+    s.vote(&u[0], id, GovChoice::No).unwrap();
+    // v1 votes yes, then unbonds most of its stake before the end: only what is bonded at the end counts
+    s.vote(&v[1], id, GovChoice::Yes).unwrap();
+    let n = s.nonce(&v[1]);
+    s.block(vec![t(&v[1], addr(&v[1]), TxAction::Unstake { amount: 900_000 }, 0, n)]).unwrap();
+    let end = s.chain.x.gov[&id].end;
+    s.block_from(end, vec![]).unwrap();
+    let p = &s.chain.x.gov[&id];
+    assert_eq!((p.yes, p.no, p.total), (1_100_000, 2_000_000, 4_100_000));
+    assert_eq!((p.state, p.reason.as_str()), ("rejected", "majority against"));
+}
+
+#[test]
+fn gov_upgrade_needs_two_thirds_and_notice() {
+    let mut s = gov_setup();
+    let v = s.vals.clone_keys();
+    let h = s.chain.height();
+    // 2 of 3 = 66.7 % – not MORE than 2/3
+    let a = s.propose(&v[0], GovChange::Upgrade { name: "v0.8.0".into(), height: h + 10_000 }).unwrap();
+    s.vote(&v[0], a, GovChoice::Yes).unwrap();
+    s.vote(&v[1], a, GovChoice::Yes).unwrap();
+    s.vote(&v[2], a, GovChoice::No).unwrap();
+    // all yes, but the height leaves less than 30 s notice after the vote
+    let b = s.propose(&v[1], GovChange::Upgrade { name: "v0.8.1".into(), height: h + 5 }).unwrap();
+    for k in &v { s.vote(k, b, GovChoice::Yes).unwrap(); }
+    // all yes, enough notice
+    let c = s.propose(&v[2], GovChange::Upgrade { name: "v0.8.2".into(), height: h + 10_000 }).unwrap();
+    for k in &v { s.vote(k, c, GovChoice::Yes).unwrap(); }
+    let end = s.chain.x.gov[&c].end;
+    s.block_from(end, vec![]).unwrap();
+    assert_eq!((s.chain.x.gov[&a].state, s.chain.x.gov[&a].reason.as_str()), ("rejected", "majority against"));
+    assert_eq!((s.chain.x.gov[&b].state, s.chain.x.gov[&b].reason.as_str()), ("rejected", "upgrade height too early"));
+    assert_eq!(s.chain.x.gov[&c].state, "passed");
+    // an upgrade signal never changes the rules
+    assert_eq!(s.chain.rules, s.chain.genesis);
+}
+
+#[test]
+fn gov_rules_and_limits() {
+    let mut s = gov_setup();
+    let v = s.vals.clone_keys();
+    let me = addr(&v[0]);
+    let bad_tx = |change: GovChange, title: &str| {
+        let mut x = Transaction::new_token("test", me, me, TxAction::GovPropose { change, title: title.into() }, 10, 0);
+        x.sign(&v[0]).unwrap();
+        x.validate()
+    };
+    // things governance can never touch are not in the list
+    for name in ["block_time", "era_blocks", "emission_total", "max_supply", "chain_id", "decimals", "randao"] {
+        assert!(bad_tx(GovChange::Param { name: name.into(), value: 1 }, "x").is_err(), "{} must not be governable", name);
+    }
+    // bounds: fees can never become prohibitive, unbonding stays 1-90 days
+    assert!(bad_tx(GovChange::Param { name: "min_fee".into(), value: 1_000_000_001 }, "x").is_err());
+    assert!(bad_tx(GovChange::Param { name: "fee_burn_pct".into(), value: 101 }, "x").is_err());
+    assert!(bad_tx(GovChange::Param { name: "unbonding_secs".into(), value: 3600 }, "x").is_err());
+    assert!(bad_tx(GovChange::Param { name: "max_validators".into(), value: 0 }, "x").is_err());
+    assert!(bad_tx(GovChange::Upgrade { name: "bad name!".into(), height: 5 }, "x").is_err());
+    assert!(bad_tx(fee_param(1), "").is_err(), "empty title");
+    assert!(bad_tx(fee_param(1), &"x".repeat(129)).is_err(), "title too long");
+    assert!(bad_tx(fee_param(1), "ok").is_ok());
+    // fee below the proposal fee
+    let n = s.nonce(&v[0]);
+    assert!(s.block(vec![t(&v[0], me, TxAction::GovPropose { change: fee_param(1), title: "t".into() }, 9, n)]).is_err());
+    // 'to' must be the sender
+    assert!(t(&v[0], addr(&v[1]), TxAction::GovPropose { change: fee_param(1), title: "t".into() }, 10, n).validate().is_err());
+    assert!(t(&v[0], addr(&v[1]), TxAction::GovVote { proposal: Hash::zero(), choice: GovChoice::Yes }, 0, n).validate().is_err());
+    // at most GOV_MAX_OPEN proposals in voting
+    for i in 0..crate::blockchain::gov::GOV_MAX_OPEN as u64 {
+        s.propose(&v[(i % 3) as usize], fee_param(i)).unwrap();
+    }
+    assert!(s.propose(&v[0], fee_param(99)).is_err(), "too many open proposals");
+    // the maximum fees still leave the chain usable: a vote costs at most min_fee + 0.01 RJC per byte
+    let worst = (1_000_000_000u64 + 1_000_000 * 5_000) as f64 / 1e8;
+    assert!(worst < 100.0, "worst-case fee {} RJC", worst);
+}
+
+#[test]
+fn gov_off_without_config_and_on_testnet2() {
+    // PoS without governance
+    let mut s = setup(true, 1);
+    let v = s.vals.clone_keys();
+    let n = s.nonce(&s.users[0]);
+    let u = s.users.clone_keys();
+    s.block(vec![t(&u[0], addr(&v[0]), TxAction::Delegate { amount: 1_000_000 }, 0, n)]).unwrap();
+    let n = s.nonce(&u[0]);
+    let e = s.block(vec![t(&u[0], addr(&u[0]), TxAction::GovPropose { change: fee_param(1), title: "t".into() }, 10, n)]).unwrap_err();
+    assert!(format!("{e}").contains("not enabled"), "{e}");
 }

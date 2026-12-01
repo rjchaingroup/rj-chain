@@ -2,6 +2,7 @@ pub mod block;
 pub mod chain;
 pub mod ext;
 pub mod genesis;
+pub mod gov;
 pub mod record;
 pub mod transaction;
 

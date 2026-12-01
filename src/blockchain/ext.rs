@@ -146,6 +146,11 @@ pub struct ExtState {
     pub delegations: HashMap<(Address, Address), Delegation>,
     /// (wallet, reference) → proposal using it
     pub refs: HashMap<(Address, String), Hash>,
+    /// governance proposals and votes ((proposal, voter) → choice)
+    pub gov: HashMap<Hash, super::gov::GovProposal>,
+    pub gov_votes: HashMap<(Hash, Address), super::gov::GovChoice>,
+    /// number of governance proposals still in voting (None = 0; set in a diff when it changed)
+    pub gov_open: Option<u32>,
 }
 
 impl ExtState {
@@ -157,6 +162,11 @@ impl ExtState {
         self.stakes.extend(o.stakes);
         self.delegations.extend(o.delegations);
         self.refs.extend(o.refs);
+        self.gov.extend(o.gov);
+        self.gov_votes.extend(o.gov_votes);
+        if o.gov_open.is_some() {
+            self.gov_open = o.gov_open;
+        }
     }
     /// RJC held by pools and stakes (part of the total supply)
     pub fn rjc_held(&self) -> u64 {
@@ -611,6 +621,7 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
             l.x.stakes.insert(tx.from, v);
         }
         TxAction::TransferMemo { .. } => {} // the RJC move itself (tx.amount) is done by the caller
+        TxAction::GovPropose { .. } | TxAction::GovVote { .. } => super::gov::apply_tx(c, l, tx)?,
         _ => return bad("not an ext action"),
     }
     Ok(())

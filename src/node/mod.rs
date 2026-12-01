@@ -155,15 +155,15 @@ impl Node {
         if tx.chain_id != self.chain.genesis.chain_id {
             return Err(RJError::InvalidTransaction(format!("Wrong chain: {} (this node: {})", tx.chain_id, self.chain.genesis.chain_id)));
         }
-        let need = self.chain.genesis.required_fee(&tx);
+        let need = self.chain.rules.required_fee(&tx);
         if tx.fee < need {
             return Err(RJError::InvalidTransaction(format!("Fee too low – at least {} RJC for {} bytes", crate::units::format_rjc(need), tx.size())));
         }
         // Token-Aktionen: verständliche Fehler schon beim Einreichen (endgültig geprüft wird im Block)
         match &tx.action {
             crate::blockchain::TxAction::TokenCreate { symbol, .. } => {
-                if tx.fee < self.chain.genesis.token_create_fee {
-                    return Err(RJError::InvalidTransaction(format!("Creating a token costs a fee of at least {} RJC", crate::units::format_rjc(self.chain.genesis.token_create_fee))));
+                if tx.fee < self.chain.rules.token_create_fee {
+                    return Err(RJError::InvalidTransaction(format!("Creating a token costs a fee of at least {} RJC", crate::units::format_rjc(self.chain.rules.token_create_fee))));
                 }
                 if self.chain.tokens.contains_key(symbol) || self.mempool_txs.iter().any(|t| matches!(&t.action, crate::blockchain::TxAction::TokenCreate { symbol: s2, .. } if s2 == symbol)) {
                     return Err(RJError::InvalidTransaction(format!("Token symbol {} is already taken", symbol)));
@@ -265,14 +265,14 @@ impl Node {
         if to == from {
             return Err(RJError::InvalidTransaction("The faucet cannot pay itself".into()));
         }
-        let fee = fee.max(self.chain.genesis.min_fee);
+        let fee = fee.max(self.chain.rules.min_fee);
         let pending: u64 = self.mempool_txs.iter().filter(|t| t.from == from).map(|t| t.amount + t.fee).sum();
         if self.chain.get_balance(&from) < pending + amount + fee {
             return Err(RJError::InvalidTransaction("The faucet is empty".into()));
         }
         let mut tx = Transaction::new(&self.chain.genesis.chain_id.clone(), from, to, amount, fee, self.next_nonce(&from));
         tx.sign(&key)?;
-        let need = self.chain.genesis.required_fee(&tx);
+        let need = self.chain.rules.required_fee(&tx);
         if tx.fee < need {
             // the size does not depend on the fee, so one re-sign is enough
             tx.fee = need;
@@ -312,7 +312,7 @@ impl Node {
         let action = TxAction::RandaoCommit { generation, commit: commit(&self.key.secret_key, generation) };
         let mut tx = Transaction::new_token(&self.chain.genesis.chain_id.clone(), me, me, action, 0, self.next_nonce(&me));
         tx.sign(&self.key).ok()?;
-        tx.fee = self.chain.genesis.required_fee(&tx);
+        tx.fee = self.chain.rules.required_fee(&tx);
         tx.sign(&self.key).ok()?;
         let pending: u64 = self.mempool_txs.iter().filter(|t| t.from == me).map(|t| t.rjc_spend().unwrap_or(0)).sum();
         if self.chain.get_balance(&me) < pending.saturating_add(tx.fee) {
@@ -627,7 +627,7 @@ mod tests {
             authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1000, randao_commit: Some(commit(&v.secret_key, 0)) }],
-                min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true, emission_total: 0,
+                min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true, emission_total: 0, gov: None
             }),
         };
         let mut node = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), v.clone());

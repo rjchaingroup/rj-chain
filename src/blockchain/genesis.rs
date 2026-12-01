@@ -180,6 +180,34 @@ pub struct StakingConfig {
     /// Omitted from the hash when 0.
     #[serde(default, skip_serializing_if = "is_zero", with = "crate::u64str")]
     pub emission_total: u64,
+    /// On-chain governance (stake-weighted votes on parameter changes and upgrade signals).
+    /// None = off. Omitted from the hash when None, so older genesis files keep their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gov: Option<GovConfig>,
+}
+
+/// Rules of on-chain governance (see blockchain::gov)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GovConfig {
+    /// How long a proposal can be voted on
+    pub voting_secs: i64,
+    /// Share of the total stake that must vote (yes, no or abstain) for a result to count
+    pub quorum_pct: u8,
+    /// Delay between a passed parameter change and the time it takes effect
+    pub param_delay_secs: i64,
+    /// Smallest delay between the end of the vote on an upgrade and its activation
+    pub upgrade_delay_secs: i64,
+}
+
+impl GovConfig {
+    /// Defaults of the white paper: 40 % quorum, parameter changes after 48 h, upgrades after 14 days
+    pub fn standard(voting_secs: i64) -> Self {
+        GovConfig { voting_secs, quorum_pct: 40, param_delay_secs: 48 * 3600, upgrade_delay_secs: 14 * 24 * 3600 }
+    }
+    pub fn is_valid(&self) -> bool {
+        (60..=90 * 24 * 3600).contains(&self.voting_secs) && (1..=100).contains(&self.quorum_pct)
+            && (0..=365 * 24 * 3600).contains(&self.param_delay_secs) && (0..=365 * 24 * 3600).contains(&self.upgrade_delay_secs)
+    }
 }
 
 /// Validators with their weight (PoA: every authority weight 1; PoS: bonded stake)

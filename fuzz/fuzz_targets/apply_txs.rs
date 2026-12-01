@@ -3,9 +3,11 @@
 // chain with emission, fee per byte and fee burn switched on. Never a panic; a rejected block
 // leaves the state untouched; after every accepted block
 //     total RJC = genesis RJC + emitted so far − burned so far
-// (slashing is not generated: it burns by design).
+// (slashing is not generated: it burns by design). Governance is on (60 s votes, 1 % quorum,
+// no delays), so passed parameter changes – fees, burn, staking limits – are fuzzed too.
 use libfuzzer_sys::fuzz_target;
 use rj_chain::blockchain::genesis::{GenesisStake, StakingConfig};
+use rj_chain::blockchain::gov::{GovChange, GovChoice};
 use rj_chain::blockchain::transaction::{htlc_id, msig_address, msig_proposal_id, sha256, MsigOp};
 use rj_chain::blockchain::{Allocation, Blockchain, GenesisConfig, PubKey, Transaction, TxAction};
 use rj_chain::crypto::{public_key_to_address, KeyPair};
@@ -27,10 +29,12 @@ fn keys() -> &'static Keys {
 fn genesis(k: &Keys) -> GenesisConfig {
     GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "fuzz".into(), timestamp: T0,
-        // the validator's stake is far above what users can stake → it stays the only producer
-        staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(k.val.public_key.clone()), amount: 1_000_000_000_000_000, randao_commit: None }],
+        // the validator's stake (100,000 RJC) is above what a user owns (10,000 RJC) → it stays the
+        // only producer, while a user can still reach the 1 % governance quorum
+        staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(k.val.public_key.clone()), amount: 10_000_000_000_000, randao_commit: None }],
             min_stake: 1000, max_validators: 1, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false,
-            emission_total: 10_000_000_000_000 }),
+            emission_total: 10_000_000_000_000,
+            gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(k.val.public_key.clone())], record_writers: vec![],
         allocations: k.users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000_000 }).collect(),
         message: "fuzz".into(), vesting: vec![], fee_per_byte: 1, fee_burn_pct: 30,
@@ -68,6 +72,7 @@ fuzz_target!(|data: &[u8]| {
     let mut wallets = vec![];
     let mut proposals = vec![];
     let mut locks = vec![];
+    let mut gov = vec![];
     let mut input = In(data);
     let mut ts = T0;
     for _ in 0..24 {
@@ -80,7 +85,14 @@ fuzz_target!(|data: &[u8]| {
         let amt = input.amount();
         let sym = if input.u8() % 4 == 0 { "XX".to_string() } else { "TT".to_string() };
         let pick = |v: &Vec<rj_chain::Hash>, b: u8| v.get(b as usize % v.len().max(1)).copied().unwrap_or(rj_chain::Hash::zero());
-        let (to, action) = match input.u8() % 22 {
+        let (to, action) = match input.u8() % 25 {
+            22 => {
+                let names = ["min_fee", "fee_per_byte", "fee_burn_pct", "token_create_fee", "min_stake", "max_validators", "unbonding_secs", "slash_pct", "reporter_pct"];
+                let change = if input.u8() % 4 == 0 { GovChange::Upgrade { name: "v9".into(), height: input.u64() % 1000 } }
+                    else { GovChange::Param { name: names[input.u8() as usize % names.len()].into(), value: input.u64() % 2_000_000 } };
+                (me, TxAction::GovPropose { change, title: "t".into() })
+            }
+            23 => { let p = pick(&gov, input.u8()); (me, TxAction::GovVote { proposal: p, choice: [GovChoice::Yes, GovChoice::No, GovChoice::Abstain][input.u8() as usize % 3] }) }
             0 => (other, TxAction::Transfer),
             1 => (me, TxAction::TokenCreate { symbol: sym, name: "t".into(), decimals: 2, supply: amt, mintable: true }),
             2 => (other, TxAction::TokenTransfer { symbol: sym, amount: amt }),
@@ -125,27 +137,32 @@ fuzz_target!(|data: &[u8]| {
             continue;
         }
         // the fee is a fixed-width field: the size does not depend on it
-        tx.fee = (g.required_fee(&tx) + input.u64() % 10_000).saturating_sub(if input.u8() % 8 == 0 { 1 } else { 0 });
+        tx.fee = (chain.rules.required_fee(&tx) + input.u64() % 10_000).saturating_sub(if input.u8() % 8 == 0 { 1 } else { 0 });
         if tx.sign(kp).is_err() {
             continue;
         }
-        ts += 1;
+        // time jumps of up to 32 s, so votes end and passed changes take effect
+        let step = 1 + (input.u8() % 32) as i64;
+        ts += step;
+        // fee and burn rules in force for this block (governance may change them at its end)
+        let burn_now = chain.rules.fee_burn(tx.fee);
         let before = (chain.height(), chain.total_supply(), chain.balances.clone(), chain.x.stakes.clone(), chain.x.pools.clone());
         let block = chain.build_block(&k.val, vec![tx.clone()], vec![], ts).unwrap();
         match chain.apply_block(block, false) {
             Ok(()) => {
-                burned += g.fee_burn(tx.fee);
+                burned += burn_now;
                 match &action {
                     TxAction::HtlcLock { .. } => locks.push(htlc_id("fuzz", &me, n)),
                     TxAction::MultisigCreate { .. } => wallets.push(msig_address("fuzz", &me, n)),
                     TxAction::MultisigPropose { .. } => proposals.push(msig_proposal_id("fuzz", &me, n)),
+                    TxAction::GovPropose { .. } => gov.push(rj_chain::blockchain::gov::proposal_id("fuzz", &me, n)),
                     _ => {}
                 }
                 let emitted = g.emitted_at(ts) - g.emitted_at(chain.blocks[0].timestamp);
                 assert_eq!(chain.total_supply(), supply0 + emitted - burned, "supply bookkeeping broken after {:?}", action);
             }
             Err(_) => {
-                ts -= 1;
+                ts -= step;
                 assert_eq!(before.0, chain.height());
                 assert_eq!(before.1, chain.total_supply());
                 assert_eq!(before.2, chain.balances);

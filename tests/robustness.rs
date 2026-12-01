@@ -4,6 +4,7 @@
 //! and a rejected block must leave the state untouched.
 //! Deeper coverage-guided fuzzing: see fuzz/ (cargo +nightly fuzz run …).
 use rj_chain::blockchain::genesis::{GenesisStake, StakingConfig};
+use rj_chain::blockchain::gov::{GovChange, GovChoice};
 use rj_chain::blockchain::transaction::MsigOp;
 use rj_chain::blockchain::{Allocation, Block, Blockchain, GenesisConfig, PubKey, Transaction, TxAction};
 use rj_chain::crypto::{public_key_to_address, KeyPair};
@@ -42,7 +43,8 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "fuzz".into(), timestamp: T0,
         staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(val.public_key.clone()), amount: 1_000_000, randao_commit: None }],
-            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0 }),
+            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0,
+            gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
         message: "fuzz".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
@@ -53,7 +55,10 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
 fn random_action(r: &mut Rng) -> TxAction {
     let sym = ["TT", "USDT", "X", "", "RJC", "AAAAAAAAAAAAAAA", "tt"][r.below(7) as usize].to_string();
     let a = [r.below(256) as u8; 32];
-    match r.below(16) {
+    match r.below(19) {
+        16 => TxAction::GovPropose { change: if r.below(2) == 0 { GovChange::Param { name: ["min_fee", "fee_per_byte", "max_validators", "x", ""][r.below(5) as usize].into(), value: r.num() } }
+            else { GovChange::Upgrade { name: ["v1", "", "a b", "v0.9.0"][r.below(4) as usize].into(), height: r.num() } }, title: ["t", "", "\u{7}"][r.below(3) as usize].into() },
+        17 => TxAction::GovVote { proposal: rj_chain::Hash::new([r.below(256) as u8; 64]), choice: [GovChoice::Yes, GovChoice::No, GovChoice::Abstain][r.below(3) as usize] },
         0 => TxAction::Transfer,
         1 => TxAction::TokenCreate { symbol: sym, name: "n".into(), decimals: r.below(30) as u8, supply: r.num(), mintable: r.below(2) == 0 },
         2 => TxAction::TokenTransfer { symbol: sym, amount: r.num() },
@@ -80,7 +85,7 @@ fn random_transactions_never_panic_and_failed_blocks_change_nothing() {
     let mut r = Rng(0x1234_5678_9abc_def1);
     let mut ts = T0;
     let mut accepted = 0;
-    for _ in 0..400 {
+    for _ in 0..1000 {
         let k = &users[r.below(3) as usize];
         let from = public_key_to_address(&k.public_key);
         let to = if r.below(2) == 0 { from } else { [r.below(256) as u8; 32] };
@@ -146,7 +151,7 @@ fn rpc_handles_random_params() {
     let node = Arc::new(Mutex::new(Node::in_memory(chain, val)));
     let methods = ["getChainInfo", "getBalance", "getNonce", "getBlock", "getFinality", "getVotes", "submitVotes", "getBlocksFull", "getBlocks",
         "getRecord", "getRecords", "getTransaction", "getAddressTxs", "getTopAccounts", "getFaucetInfo", "getTokens", "getPeers", "announce",
-        "getHtlc", "getHtlcs", "getToken", "getTokenBalances", "faucet", "getMempool", "verifyChain", "submitRecord", "sendRawTransaction",
+        "getHtlc", "getHtlcs", "getToken", "getTokenBalances", "faucet", "getGovernance", "getGovProposal", "getMempool", "verifyChain", "submitRecord", "sendRawTransaction",
         "sendRawTransactions", "submitBlocks", "getValidators", "getMultisig", "getProposal", "getPools", "getPool", "quoteSwap", "nope"];
     let mut r = Rng(7);
     let vals = |r: &mut Rng| -> Value {

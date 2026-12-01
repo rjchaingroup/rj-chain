@@ -53,6 +53,19 @@ struct GenesisArgs {
     /// (reserved in the genesis, counts against the 1 billion cap)
     #[arg(long, default_value = "0")]
     emission: String,
+    /// PoS: on-chain governance with this voting period in seconds (0 = off). Quorum 40 %,
+    /// parameter changes take effect 48 h after the vote, upgrades need 14 days notice
+    #[arg(long, default_value_t = 0)]
+    gov_voting_secs: i64,
+    /// Governance: quorum in percent of the total stake (with --gov-voting-secs)
+    #[arg(long, default_value_t = 40)]
+    gov_quorum_pct: u8,
+    /// Governance: seconds between a passed parameter change and the time it applies
+    #[arg(long, default_value_t = 48 * 3600)]
+    gov_param_delay_secs: i64,
+    /// Governance: minimum notice in seconds between the end of an upgrade vote and its activation
+    #[arg(long, default_value_t = 14 * 24 * 3600)]
+    gov_upgrade_delay_secs: i64,
     /// Minimum fee for creating a token in RJC
     #[arg(long, default_value = "100")]
     token_create_fee: String,
@@ -236,6 +249,15 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
     if emission_total > 0 && g.pos_stake.is_none() {
         return Err("--emission needs proof of stake (--pos-stake)".into());
     }
+    if g.gov_voting_secs != 0 && g.pos_stake.is_none() {
+        return Err("--gov-voting-secs needs proof of stake (--pos-stake): votes are weighted by stake".into());
+    }
+    let gov = (g.gov_voting_secs != 0).then_some(rj_chain::blockchain::genesis::GovConfig {
+        voting_secs: g.gov_voting_secs, quorum_pct: g.gov_quorum_pct, param_delay_secs: g.gov_param_delay_secs, upgrade_delay_secs: g.gov_upgrade_delay_secs,
+    });
+    if gov.as_ref().is_some_and(|c| !c.is_valid()) {
+        return Err("Governance: voting 60 s–90 days, quorum 1–100 %, delays 0–365 days".into());
+    }
     if g.block_time == 0 {
         return Err("--block-time must be at least 1".into());
     }
@@ -261,6 +283,7 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
                 block_reward: 0,
                 randao: true,
                 emission_total,
+                gov,
             })
         }
     };

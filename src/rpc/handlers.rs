@@ -46,6 +46,16 @@ fn stakes_sorted(c: &crate::blockchain::Blockchain) -> Vec<&crate::blockchain::e
     v
 }
 
+/// A governance proposal; while voting, `live` shows the count with today's weights
+fn gov_json(c: &crate::blockchain::Blockchain, p: &crate::blockchain::gov::GovProposal, w: &std::collections::HashMap<crate::Address, u64>) -> Value {
+    let mut j = json!(p);
+    if p.state == "voting" {
+        let (y, no, a, total) = crate::blockchain::gov::count(&c.x, &p.id, w);
+        j["live"] = json!({ "yes": y.to_string(), "no": no.to_string(), "abstain": a.to_string(), "total": total.to_string() });
+    }
+    j
+}
+
 fn pool_json(c: &crate::blockchain::Blockchain, p: &crate::blockchain::ext::Pool) -> Value {
     let dec = c.tokens.get(&p.symbol).map_or(0, |t| t.decimals);
     json!({ "symbol": p.symbol, "rjc": p.rjc.to_string(), "token": p.token.to_string(), "shares": p.shares.to_string(),
@@ -233,9 +243,9 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "decimals": c.genesis.decimals,
                 "symbol": "RJC",
                 "blockTime": c.genesis.block_time,
-                "minFee": c.genesis.min_fee.to_string(),
-                "feePerByte": c.genesis.fee_per_byte.to_string(),
-                "feeBurnPct": c.genesis.fee_burn_pct,
+                "minFee": c.rules.min_fee.to_string(),
+                "feePerByte": c.rules.fee_per_byte.to_string(),
+                "feeBurnPct": c.rules.fee_burn_pct,
                 "emissionTotal": c.genesis.emission_total().to_string(),
                 "emitted": c.genesis.emitted_at(head.timestamp).to_string(),
                 "emissionNextYear": c.genesis.emitted_at(head.timestamp.saturating_add(crate::blockchain::genesis::EMISSION_YEAR))
@@ -246,7 +256,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "tokens": c.tokens.len(),
                 "htlc": c.height() + 1 >= crate::blockchain::transaction::htlc_activation(&c.genesis.chain_id),
                 "htlcs": c.htlcs.len(),
-                "tokenCreateFee": c.genesis.token_create_fee.to_string(),
+                "tokenCreateFee": c.rules.token_create_fee.to_string(),
                 "transactions": c.tx_index.len(),
                 "records": c.record_index.len(),
                 "authorities": c.genesis.authorities.iter().map(|a| short(&a.0)).collect::<Vec<_>>(),
@@ -487,7 +497,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "getValidators" => RpcResponse::success(id, json!({
             "validators": validators_json(&n.chain),
             "sets": n.chain.vsets.iter().rev().take(10).map(|(h, s)| json!({ "fromHeight": h, "members": s.len(), "totalWeight": s.total().to_string() })).collect::<Vec<_>>(),
-            "staking": n.chain.genesis.staking.as_ref().map(|st| json!({ "minStake": st.min_stake.to_string(), "maxValidators": st.max_validators, "unbondingSecs": st.unbonding_secs, "eraBlocks": st.era_blocks, "slashPct": st.slash_pct, "reporterPct": st.reporter_pct, "blockReward": st.block_reward.to_string() })),
+            "staking": n.chain.rules.staking.as_ref().map(|st| json!({ "minStake": st.min_stake.to_string(), "maxValidators": st.max_validators, "unbondingSecs": st.unbonding_secs, "eraBlocks": st.era_blocks, "slashPct": st.slash_pct, "reporterPct": st.reporter_pct, "blockReward": st.block_reward.to_string() })),
             "stakes": stakes_sorted(&n.chain),
             "evidence": n.finality.evidence.len(),
         })),
@@ -511,6 +521,47 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             match pid.and_then(|h| n.chain.x.proposals.get(&h)) {
                 Some(pr) => RpcResponse::success(id, json!(pr)),
                 None => RpcResponse::error(id, NOT_FOUND, "Proposal not found"),
+            }
+        }
+        // governance: rules, parameters in force, proposals (live count while voting);
+        // with `address`: its voting weight
+        "getGovernance" => {
+            use crate::blockchain::gov;
+            let c = &n.chain;
+            let w = gov::weights(&c.x);
+            let mut props: Vec<_> = c.x.gov.values().collect();
+            props.sort_by(|a, b| b.created_height.cmp(&a.created_height).then(a.id.cmp(&b.id)));
+            let addr = param(p, "address", 0).and_then(|v| parse_address(Some(v)));
+            RpcResponse::success(id, json!({
+                "enabled": c.rules.staking.as_ref().and_then(|s| s.gov.as_ref()).is_some(),
+                "config": c.rules.staking.as_ref().and_then(|s| s.gov.as_ref()),
+                "totalStake": gov::total_stake(&c.x).to_string(),
+                "params": gov::PARAMS.iter().map(|(name, lo, hi, about)| json!({
+                    "name": name, "value": gov::param_value(&c.rules, name).map(|v| v.to_string()),
+                    "genesis": gov::param_value(&c.genesis, name).map(|v| v.to_string()),
+                    "min": lo.to_string(), "max": hi.to_string(), "about": about })).collect::<Vec<_>>(),
+                "proposals": props.into_iter().take(100).map(|pr| gov_json(c, pr, &w)).collect::<Vec<_>>(),
+                "votingPower": addr.map(|a| w.get(&a).copied().unwrap_or(0).to_string()),
+            }))
+        }
+        "getGovProposal" => {
+            use crate::blockchain::gov;
+            let c = &n.chain;
+            let pid = param(p, "id", 0).and_then(|v| v.as_str()).and_then(crate::Hash::from_hex);
+            match pid.and_then(|h| c.x.gov.get(&h)) {
+                Some(pr) => {
+                    let w = gov::weights(&c.x);
+                    let mut votes: Vec<_> = c.x.gov_votes.iter().filter(|((pid, _), _)| *pid == pr.id)
+                        .map(|((_, a), ch)| (w.get(a).copied().unwrap_or(0), *a, *ch)).collect();
+                    votes.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+                    let count = votes.len();
+                    RpcResponse::success(id, json!({
+                        "proposal": gov_json(c, pr, &w),
+                        "voteCount": count,
+                        "votes": votes.into_iter().take(500).map(|(wt, a, ch)| json!({ "voter": address_to_string(&a), "choice": ch, "weight": wt.to_string() })).collect::<Vec<_>>(),
+                    }))
+                }
+                None => RpcResponse::error(id, NOT_FOUND, "Governance proposal not found"),
             }
         }
         "getPools" => {
