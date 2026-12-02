@@ -164,6 +164,30 @@ Stake-weighted on-chain votes, as in section 11 of the white paper. Enable it in
 
       RJ_GENESIS_EXTRA="--gov-voting-secs 60 --gov-param-delay-secs 10" scripts/local-testnet.sh start DIR
 
+## State root (since v0.7)
+
+- Every block carries `state_root`: the Merkle root (SHA-512) of the whole state after the
+  **previous** block – balances and nonces, tokens, swaps, multisig, DEX, stakes, delegations,
+  governance, the rules in force, the next validator set and the RANDAO mix. Every node recomputes
+  it and refuses a block whose root differs ("State root mismatch"), so a node with a bug or
+  damaged data stops at the first wrong block instead of silently computing another state.
+- Switched on in every genesis made with v0.7 (`"state_root": true`); left out of older genesis
+  files, so rj-testnet-2 keeps its hashes and blocks.
+- Block hash prefix `RJ-BLOCK-v3` when a root is present (v1/v2 unchanged); blocks.bin and the
+  binary sync add a 129-byte trailer (flags, RANDAO reveal, root).
+- **Proofs**: `getStateProof {address}` returns the account's balance and nonce with a Merkle path.
+  The root it proves against is the state after block `afterHeight` and appears in the header of
+  block `inBlock` (= afterHeight + 1). Checking it needs only SHA-512 – leaf
+  `SHA-512(0x00 ‖ len(key) u32 LE ‖ key ‖ value)`, inner node `SHA-512(0x01 ‖ left ‖ right)`, key of an
+  account `0x01 ‖ address`, value `balance u64 LE ‖ nonce u64 LE`. Layout of all entries:
+  `src/blockchain/state.rs`.
+- `getChainInfo.stateRoot` shows the current root; the explorer shows it on every block page.
+- The root is recomputed in full after each block (O(state)); before mainnet it becomes incremental
+  without changing its value.
+- Also fixed with it: evidence for double blocks (`SlashBlocks`) now hashes the header exactly like
+  the block (RANDAO reveal and state root included). Before, double blocks on RANDAO networks could
+  not be proven. Evidence headers carry the two optional fields.
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

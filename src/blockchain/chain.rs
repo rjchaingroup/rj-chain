@@ -94,6 +94,9 @@ pub struct Blockchain {
     pub rules: GenesisConfig,
     pub tx_index: HashMap<Hash, Location>,
     pub record_index: HashMap<Hash, Location>,
+    /// Merkle root of the state after the last block (networks with `state_root` only, else zero).
+    /// The next block must carry it.
+    pub state_root: Hash,
 }
 
 impl Blockchain {
@@ -160,7 +163,7 @@ impl Blockchain {
         }
         let genesis = Block::genesis(&cfg);
         let mix0 = crate::consensus::randao::initial_mix(&genesis.hash);
-        Ok(Blockchain {
+        let mut chain = Blockchain {
             blocks: vec![genesis],
             balances,
             nonces: HashMap::new(),
@@ -174,7 +177,21 @@ impl Blockchain {
             genesis: cfg,
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
-        })
+            state_root: Hash::zero(),
+        };
+        chain.update_state_root();
+        Ok(chain)
+    }
+
+    /// Does every block on this network carry a state root?
+    pub fn state_root_on(&self) -> bool {
+        self.genesis.state_root
+    }
+
+    fn update_state_root(&mut self) {
+        if self.state_root_on() {
+            self.state_root = super::state::root(self);
+        }
     }
 
     /// Kette aus gespeicherten Blöcken (ab Höhe 1) neu aufbauen – jeder Block wird vollständig geprüft
@@ -666,6 +683,15 @@ impl Blockchain {
         if block.transactions.len() > MAX_TXS_PER_BLOCK || block.records.len() > MAX_RECORDS_PER_BLOCK {
             return Err(RJError::InvalidBlock("Too many entries in block".into()));
         }
+        // state root: the block commits to the state the previous block left – a node that
+        // computed a different state stops here instead of drifting apart silently
+        match (self.state_root_on(), &block.state_root) {
+            (true, Some(r)) if *r == self.state_root => {}
+            (true, Some(_)) => return Err(RJError::ConsensusError(format!("State root mismatch at height {}", block.height))),
+            (true, None) => return Err(RJError::InvalidBlock("Missing state root".into())),
+            (false, Some(_)) => return Err(RJError::InvalidBlock("State root on a network without state roots".into())),
+            (false, None) => {}
+        }
         // validator signature first (one check) – forged blocks are rejected before the
         // many transaction signatures inside are verified
         consensus::verify_block(&block, self.validators_at(block.height))?;
@@ -774,6 +800,7 @@ impl Blockchain {
                 }
             }
         }
+        self.update_state_root();
         Ok(())
     }
 
@@ -853,6 +880,7 @@ impl Blockchain {
         let ts = timestamp.max(prev.timestamp);
         let mut block = Block::new(prev.height + 1, ts, prev.hash, transactions, records);
         block.randao_reveal = self.randao_reveal_for(keypair);
+        block.state_root = self.state_root_on().then_some(self.state_root);
         consensus::sign_block(&mut block, keypair)?;
         Ok(block)
     }
@@ -882,7 +910,7 @@ mod tests {
         let auth = KeyPair::generate();
         let alice = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
             chain_id: "test".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())],
@@ -1003,7 +1031,7 @@ mod tests {
     fn test_slots_with_multiple_validators() {
         let (a, b) = (KeyPair::generate(), KeyPair::generate());
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+            decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
             chain_id: "multi".into(),
             timestamp: 1_700_000_000,
             authorities: vec![PubKey(a.public_key.clone()), PubKey(b.public_key.clone())],
@@ -1218,7 +1246,7 @@ mod tests {
         let alice = KeyPair::generate();
         let a = public_key_to_address(&alice.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false, chain_id: "rj-testnet-2".into(), timestamp: 1_700_000_000,
             authorities: vec![PubKey(auth.public_key.clone())], record_writers: vec![],
             allocations: vec![Allocation { address: a, amount: 1000 }], message: "t".into(),
         };

@@ -47,7 +47,7 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
             gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
-        message: "fuzz".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+        message: "fuzz".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
     };
     (Blockchain::from_genesis(cfg).unwrap(), val, users)
 }

@@ -230,6 +230,13 @@ pub struct BlockHeader {
     pub producer: Vec<u8>,
     #[serde(with = "crate::hexbytes")]
     pub signature: Vec<u8>,
+    /// RANDAO reveal of the block (part of its hash on RANDAO networks). Omitted when None, so
+    /// older evidence keeps its signed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub randao_reveal: Option<Hash>,
+    /// State root of the block (part of its hash on networks with a state root)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_root: Option<Hash>,
 }
 
 pub const MSIG_MAX_OWNERS: usize = 20;

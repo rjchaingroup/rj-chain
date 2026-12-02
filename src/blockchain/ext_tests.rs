@@ -2,7 +2,7 @@
 use super::*;
 use crate::blockchain::ext::{header_hash, isqrt, swap_out, MIN_LIQUIDITY};
 use crate::blockchain::genesis::{Allocation, GenesisStake, PubKey, StakingConfig, Vesting};
-use crate::blockchain::transaction::{msig_address, BlockHeader, MAX_AMOUNT};
+use crate::blockchain::transaction::{msig_address, MAX_AMOUNT};
 use crate::consensus::finality::{Checkpoint, Vote};
 
 const T0: i64 = 1_700_000_000;
@@ -50,7 +50,7 @@ fn setup_cfg(pos: bool, n_vals: usize, randao: bool, tweak: impl FnOnce(&mut Gen
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
         authorities: vals.iter().map(|v| PubKey(v.public_key.clone())).collect(), record_writers: vec![],
-        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+        allocations: users.iter().map(|u| Allocation { address: addr(u), amount: 100_000_000 }).collect(), message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
     };
     let mut cfg = cfg;
     tweak(&mut cfg);
@@ -462,8 +462,7 @@ fn pos_slash_double_vote_and_double_block() {
     let mk = |ts: i64, root: &[u8]| {
         let mut b = Block::new(7, ts, crate::crypto::hash_sha512(root), vec![], vec![]);
         crate::consensus::sign_block(&mut b, &v3).unwrap();
-        BlockHeader { height: b.height, timestamp: b.timestamp, previous_hash: b.previous_hash, transactions_root: b.transactions_root,
-            records_root: b.records_root, producer: b.producer.clone(), signature: b.signature.clone() }
+        b.header()
     };
     let (h1, h2, h3) = (mk(T0 + 50, b"a"), mk(T0 + 50, b"b"), mk(T0 + 51, b"b"));
     assert_eq!(header_hash(&h1), { let mut b = Block::new(7, T0 + 50, crate::crypto::hash_sha512(b"a"), vec![], vec![]); b.producer = v3.public_key.clone(); b.calculate_hash() });
@@ -504,7 +503,7 @@ fn poa_testnet2_rules_unchanged() {
     // the old networks: ext actions refused, producer round robin as before
     let auth: Vec<KeyPair> = (0..3).map(|_| KeyPair::generate()).collect();
     let cfg = GenesisConfig {
-        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "rj-testnet-2".into(), timestamp: T0,
+        decimals: 8, block_time: 5, min_fee: 0, token_create_fee: 10, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false, chain_id: "rj-testnet-2".into(), timestamp: T0,
         authorities: auth.iter().map(|a| PubKey(a.public_key.clone())).collect(), record_writers: vec![], allocations: vec![], message: "t".into(),
     };
     let c = Blockchain::from_genesis(cfg.clone()).unwrap();
@@ -823,7 +822,7 @@ fn supply_hard_cap_one_billion() {
     let mk = |alloc: u64, reward: u64| GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "cap".into(), timestamp: T0,
         authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
-        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+        allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
         staking: Some(StakingConfig {
             genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
             min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0, gov: None
@@ -1254,8 +1253,7 @@ fn delegators_share_a_slash() {
     while s.chain.producer_for(s.chain.height() + 1, ts) != v.public_key.as_slice() { ts += 1; }
     let a = s.chain.build_block(&v, vec![], vec![], ts).unwrap();
     let b = s.chain.build_block(&v, vec![pay(&s, &u, 0)], vec![], ts).unwrap();
-    let hdr = |b: &Block| BlockHeader { height: b.height, timestamp: b.timestamp, previous_hash: b.previous_hash, transactions_root: b.transactions_root,
-        records_root: b.records_root, producer: b.producer.clone(), signature: b.signature.clone() };
+    let hdr = |b: &Block| b.header();
     let rep_before = s.chain.get_balance(&addr(&u));
     let x = tx_to(&u, addr(&u), TxAction::SlashBlocks { a: Box::new(hdr(&a)), b: Box::new(hdr(&b)) }, 0, &s);
     s.vals = vec![w.clone_keys_one()]; // v is jailed now; let w produce
@@ -1358,7 +1356,7 @@ fn emission_genesis_rules() {
         let mut g = GenesisConfig {
             decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "e".into(), timestamp: T0,
             authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![],
-            allocations: vec![Allocation { address: [1; 32], amount: 600_000_000 * COIN }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0,
+            allocations: vec![Allocation { address: [1; 32], amount: 600_000_000 * COIN }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
                 min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0, gov: None
@@ -1622,4 +1620,151 @@ fn gov_off_without_config_and_on_testnet2() {
     let n = s.nonce(&u[0]);
     let e = s.block(vec![t(&u[0], addr(&u[0]), TxAction::GovPropose { change: fee_param(1), title: "t".into() }, 10, n)]).unwrap_err();
     assert!(format!("{e}").contains("not enabled"), "{e}");
+}
+
+
+// ---------- state root ----------
+
+fn with_root(g: &mut GenesisConfig) {
+    g.state_root = true;
+}
+
+/// rebuilds the block for the next slot with another state root and signs it again
+fn block_with_root(s: &S, root: Option<Hash>) -> Block {
+    let (ts, v) = s.next_slot();
+    let mut b = s.chain.build_block(v, vec![], vec![], ts).unwrap();
+    b.state_root = root;
+    crate::consensus::sign_block(&mut b, v).unwrap();
+    b
+}
+
+#[test]
+fn state_root_is_carried_and_checked() {
+    let mut s = setup_cfg(true, 3, true, with_root);
+    let r0 = s.chain.state_root;
+    assert_ne!(r0, Hash::zero());
+    // every block carries the root its parent left
+    let u = s.users[0].clone_keys_one();
+    let before = s.chain.state_root;
+    s.block(vec![pay(&s, &u, 0)]).unwrap();
+    assert_eq!(s.chain.latest_block().state_root, Some(before));
+    assert_ne!(s.chain.state_root, before, "a transfer changes the state");
+    s.block(vec![tx_to(&u, addr(&s.vals[0]), TxAction::Delegate { amount: 1_000 }, 0, &s)]).unwrap();
+    s.block(vec![]).unwrap();
+    // an empty block still moves the RANDAO mix → new root
+    assert_ne!(s.chain.latest_block().state_root, Some(s.chain.state_root));
+    // a replay from the genesis ends with the same root
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.state_root, s.chain.state_root);
+    assert_eq!(again.state_root, crate::blockchain::state::root(&s.chain));
+    // wrong or missing root: rejected, chain unchanged
+    let h = s.chain.height();
+    let e = s.chain.apply_block(block_with_root(&s, Some(crate::crypto::hash_sha512(b"x"))), false).unwrap_err();
+    assert!(format!("{e}").contains("State root mismatch"), "{e}");
+    assert!(s.chain.apply_block(block_with_root(&s, None), false).is_err());
+    assert_eq!(s.chain.height(), h);
+    // the root is part of the block hash: changing it without re-signing breaks the block
+    let mut b = block_with_root(&s, Some(s.chain.state_root));
+    b.state_root = Some(Hash::zero());
+    assert!(s.chain.apply_block(b, false).is_err());
+    s.block(vec![]).unwrap();
+}
+
+#[test]
+fn no_state_root_on_old_networks() {
+    let mut s = setup_with(true, 3, true);
+    assert_eq!(s.chain.state_root, Hash::zero());
+    s.block(vec![]).unwrap();
+    assert!(s.chain.latest_block().state_root.is_none());
+    // a block with a root is refused where roots are off
+    let e = s.chain.apply_block(block_with_root(&s, Some(crate::crypto::hash_sha512(b"r"))), false).unwrap_err();
+    assert!(format!("{e}").contains("without state roots"), "{e}");
+    // the flag is left out of the genesis JSON when off → old genesis hashes stay the same
+    assert!(!serde_json::to_string(&s.chain.genesis).unwrap().contains("state_root"));
+    let mut g = s.chain.genesis.clone();
+    g.state_root = true;
+    assert_ne!(g.hash(), s.chain.genesis.hash());
+}
+
+#[test]
+fn state_root_survives_storage_and_json() {
+    for randao in [true, false] {
+        let mut s = setup_cfg(randao, 3, randao, with_root);
+        s.block(vec![]).unwrap();
+        let b = s.chain.latest_block().clone();
+        assert!(b.state_root.is_some());
+        assert_eq!(b.randao_reveal.is_some(), randao);
+        let enc = crate::storage::encode_blocks(std::slice::from_ref(&b)).unwrap();
+        let back = crate::storage::decode_blocks(&enc, 10).unwrap();
+        assert_eq!(back[0], b);
+        assert_eq!(back[0].hash, back[0].calculate_hash());
+        let j: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(j, b);
+        // and a node restarted from storage accepts its own chain
+        let again = Blockchain::replay(s.chain.genesis.clone(), back).unwrap();
+        assert_eq!(again.state_root, s.chain.state_root);
+    }
+    // a damaged trailer is refused
+    let mut s = setup_cfg(false, 1, false, with_root);
+    s.block(vec![]).unwrap();
+    let mut enc = crate::storage::encode_blocks(std::slice::from_ref(s.chain.latest_block())).unwrap();
+    let n = enc.len();
+    enc[n - 129] = 7;
+    assert!(crate::storage::decode_blocks(&enc, 10).is_err());
+}
+
+#[test]
+fn state_proof_for_an_account() {
+    use crate::blockchain::state::{account_key, account_value, prove, root, verify};
+    let mut s = setup_cfg(true, 3, true, with_root);
+    let u = s.users[1].clone_keys_one();
+    s.block(vec![pay(&s, &u, 0)]).unwrap();
+    let r = s.chain.state_root;
+    let p = prove(&s.chain, &account_key(&addr(&u))).unwrap();
+    assert!(verify(&r, &p));
+    assert_eq!(account_value(p.value.as_ref().unwrap()), Some((s.chain.get_balance(&addr(&u)), 1)));
+    // the next block's header carries exactly this root
+    s.block(vec![]).unwrap();
+    assert_eq!(s.chain.latest_block().state_root, Some(r));
+    // forged balance, wrong index, cut path, other root: all refused
+    let mut f = p.clone();
+    f.value = Some(bincode::serialize(&(u64::MAX, 1u64)).unwrap());
+    assert!(!verify(&r, &f));
+    let mut f = p.clone();
+    f.index ^= 1;
+    assert!(!verify(&r, &f));
+    let mut f = p.clone();
+    f.path.pop();
+    assert!(!verify(&r, &f));
+    assert!(!verify(&s.chain.state_root, &p));
+    // every entry of a state with an odd number of leaves can be proven
+    let e = crate::blockchain::state::entries(&s.chain);
+    for (k, _) in &e {
+        assert!(verify(&root(&s.chain), &prove(&s.chain, k).unwrap()));
+    }
+    // an address that never received anything has no entry
+    assert!(prove(&s.chain, &account_key(&[42; 32])).is_none());
+    // empty accounts do not change the root ("missing" = "zero")
+    let r1 = root(&s.chain);
+    s.chain.balances.insert([43; 32], 0);
+    assert_eq!(root(&s.chain), r1);
+}
+
+#[test]
+fn double_blocks_with_randao_and_state_root_can_be_slashed() {
+    // FIX 2026-12-02: the evidence hash left out the RANDAO reveal, so this was impossible
+    let mut s = setup_cfg(true, 2, true, with_root);
+    let (v, w, u) = (s.vals[0].clone_keys_one(), s.vals[1].clone_keys_one(), s.users[0].clone_keys_one());
+    let mut ts = s.time() + 1;
+    while s.chain.producer_for(s.chain.height() + 1, ts) != v.public_key.as_slice() { ts += 1; }
+    let a = s.chain.build_block(&v, vec![], vec![], ts).unwrap();
+    let b = s.chain.build_block(&v, vec![pay(&s, &u, 0)], vec![], ts).unwrap();
+    assert!(a.randao_reveal.is_some() && a.state_root.is_some());
+    assert_eq!(header_hash(&a.header()), a.hash);
+    let x = tx_to(&u, addr(&u), TxAction::SlashBlocks { a: Box::new(a.header()), b: Box::new(b.header()) }, 0, &s);
+    s.vals = vec![w.clone_keys_one()];
+    let mut ts = s.time() + 1;
+    while s.chain.producer_for(s.chain.height() + 1, ts) != w.public_key.as_slice() { ts += 1; }
+    s.block_at(vec![x], ts).unwrap();
+    assert!(s.chain.x.stakes[&addr(&v)].jailed);
 }

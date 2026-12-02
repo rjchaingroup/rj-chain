@@ -59,6 +59,14 @@ pub struct GenesisConfig {
     /// producer and its delegators. Omitted from the hash when 0.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub fee_burn_pct: u8,
+    /// Every block carries the Merkle root of the state after the previous block (see
+    /// blockchain::state). Omitted from the hash when false, so older genesis files keep their hash.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub state_root: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn is_zero(v: &u64) -> bool {

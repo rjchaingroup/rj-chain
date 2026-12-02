@@ -4,6 +4,7 @@
 //!            getRecord, getRecords, getTransaction, getMempool, verifyChain,
 //!            getAddressTxs, getTopAccounts, getFaucetInfo, getTokens, getToken, getTokenBalances
 //!            getBlocksFull (für Sync zwischen Nodes), submitBlocks (Push von Peers, z. B. hinter NAT)
+//! State:     getStateProof (Merkle proof of an account against the state root, testnet-3)
 //! Finality:  getFinality, getVotes (for peers catching up), submitVotes (validator votes, from peers)
 //! Beträge sind Strings in der kleinsten Einheit (1 RJC = 10^8), damit JavaScript sie exakt lesen kann.
 //! Testnetz:  faucet (nur wenn der Node mit --faucet-wallet gestartet wurde)
@@ -232,6 +233,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "getChainInfo" | "getBlockchainInfo" => {
             let c = &n.chain;
             let head = c.latest_block();
+            let state_root_info = c.state_root_on().then(|| json!({ "root": c.state_root.to_hex(), "afterHeight": head.height, "inBlock": head.height + 1 }));
             RpcResponse::success(id, json!({
                 "chainId": c.genesis.chain_id,
                 "height": head.height,
@@ -271,7 +273,31 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "signatureScheme": "ml-dsa-44",
                 "hash": "sha512",
                 "version": env!("CARGO_PKG_VERSION"),
+                // root of the state after the head block; block height+1 will carry it
+                "stateRoot": state_root_info,
             }))
+        }
+        // Merkle proof of one account against the state root (light clients, bridges): the root
+        // is the state after block `afterHeight` and is carried by block `afterHeight + 1`
+        "getStateProof" => {
+            let c = &n.chain;
+            if !c.state_root_on() {
+                return RpcResponse::error(id, INVALID_PARAMS, "This network has no state roots");
+            }
+            let Some(a) = parse_address(param(p, "address", 0)) else {
+                return RpcResponse::error(id, INVALID_PARAMS, "address missing or invalid");
+            };
+            match crate::blockchain::state::prove(c, &crate::blockchain::state::account_key(&a)) {
+                Some(pr) => {
+                    let (balance, nonce) = pr.value.as_deref().and_then(crate::blockchain::state::account_value).unwrap_or((0, 0));
+                    RpcResponse::success(id, json!({
+                        "address": address_to_string(&a), "balance": balance.to_string(), "nonce": nonce,
+                        "root": c.state_root.to_hex(), "afterHeight": c.height(), "inBlock": c.height() + 1,
+                        "proof": pr,
+                    }))
+                }
+                None => RpcResponse::error(id, NOT_FOUND, "No state entry for this address (balance 0 and nonce 0)"),
+            }
         }
         "getBalance" | "getNonce" => match parse_address(param(p, "address", 0)) {
             Some(a) => {

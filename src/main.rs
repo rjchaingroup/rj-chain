@@ -302,6 +302,7 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
         vesting,
         fee_per_byte,
         fee_burn_pct: g.fee_burn_pct,
+        state_root: true,
     })
 }
 

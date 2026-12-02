@@ -101,9 +101,18 @@ mod bin {
             producer: b.producer.clone(), hash: b.hash, signature: b.signature.clone(),
         };
         let mut data = bincode::serialize(&bb).map_err(serr)?;
-        // RANDAO reveal as a 64-byte trailer – blocks without one keep the old byte format
-        if let Some(r) = &b.randao_reveal {
-            data.extend_from_slice(r.as_bytes());
+        // trailer – blocks without the optional fields keep the old byte format:
+        //   0 bytes   nothing
+        //   64 bytes  RANDAO reveal
+        //   129 bytes flags (bit 0 reveal, bit 1 state root) ‖ reveal or zeros ‖ state root
+        match (&b.randao_reveal, &b.state_root) {
+            (None, None) => {}
+            (Some(r), None) => data.extend_from_slice(r.as_bytes()),
+            (r, Some(sr)) => {
+                data.push(if r.is_some() { 3 } else { 2 });
+                data.extend_from_slice(r.unwrap_or_else(Hash::zero).as_bytes());
+                data.extend_from_slice(sr.as_bytes());
+            }
         }
         let mut out = Vec::with_capacity(data.len() + 4);
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -113,20 +122,25 @@ mod bin {
     pub fn decode(data: &[u8]) -> Result<Block> {
         let bb: BinBlock = bincode::deserialize(data).map_err(serr)?;
         let used = bincode::serialized_size(&bb).map_err(serr)? as usize;
-        let randao_reveal = match data.len().checked_sub(used) {
-            Some(0) => None,
-            Some(64) => {
-                let mut a = [0u8; 64];
-                a.copy_from_slice(&data[used..]);
-                Some(Hash::new(a))
-            }
+        let h64 = |b: &[u8]| {
+            let mut a = [0u8; 64];
+            a.copy_from_slice(b);
+            Hash::new(a)
+        };
+        let t = &data[used.min(data.len())..];
+        let (randao_reveal, state_root) = match t.len() {
+            _ if used > data.len() => return Err(RJError::StorageError("invalid block frame length".into())),
+            0 => (None, None),
+            64 => (Some(h64(t)), None),
+            129 if t[0] == 2 && t[1..65].iter().all(|x| *x == 0) => (None, Some(h64(&t[65..]))),
+            129 if t[0] == 3 => (Some(h64(&t[1..65])), Some(h64(&t[65..]))),
             _ => return Err(RJError::StorageError("invalid block frame length".into())),
         };
         Ok(Block {
             height: bb.height, timestamp: bb.timestamp, previous_hash: bb.previous_hash, transactions_root: bb.transactions_root, records_root: bb.records_root,
             transactions: bb.transactions.into_iter().map(tx_from).collect::<Result<Vec<_>>>()?,
             records: bb.records.into_iter().map(|r| Record { kind: r.kind, payload: r.payload, timestamp: r.timestamp, public_key: r.public_key, signature: r.signature }).collect(),
-            genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature, randao_reveal,
+            genesis: None, producer: bb.producer, hash: bb.hash, signature: bb.signature, randao_reveal, state_root,
         })
     }
 }
@@ -378,7 +392,7 @@ mod tests {
         let dir = tmpdir("persist");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.init(&cfg, &key).is_err(), "must not overwrite");
@@ -416,7 +430,7 @@ mod tests {
         let key = KeyPair::generate();
         let me = public_key_to_address(&key.public_key);
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 0, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "t".into(), timestamp: 1,
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 0, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false, chain_id: "t".into(), timestamp: 1,
             authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![],
             allocations: vec![crate::blockchain::Allocation { address: me, amount: 1_000_000 }], message: String::new() };
         let mut chain = Blockchain::from_genesis(cfg.clone()).unwrap();
@@ -467,7 +481,7 @@ mod tests {
         let dir = tmpdir("perm");
         let key = KeyPair::generate();
         let cfg = GenesisConfig {
-            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false, chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(key.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new() };
         let store = Store::open(&dir);
         store.init(&cfg, &key).unwrap();
         assert!(store.load_key().is_ok());

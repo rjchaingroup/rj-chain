@@ -26,6 +26,27 @@ pub struct Block {
     /// RANDAO: next value of the producer's hash chain (networks with `staking.randao` only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub randao_reveal: Option<Hash>,
+    /// State root (networks with `state_root` in the genesis only): Merkle root of the whole
+    /// state after the PREVIOUS block (see blockchain::state). Block N commits to the state that
+    /// block N-1 left, so a producer never has to execute its block twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_root: Option<Hash>,
+}
+
+/// Block hash from the header fields. The prefix depends on the optional fields, so blocks
+/// without them keep the hash they always had:
+///   v1 – no RANDAO reveal, no state root (rj-testnet-1/2)
+///   v2 – RANDAO reveal
+///   v3 – state root (with or without a reveal)
+#[allow(clippy::too_many_arguments)]
+pub fn header_hash_parts(height: u64, timestamp: i64, previous_hash: &Hash, transactions_root: &Hash, records_root: &Hash,
+    genesis_hash: Option<Hash>, producer: &[u8], randao_reveal: Option<&Hash>, state_root: Option<&Hash>) -> Hash {
+    let data = match (randao_reveal, state_root) {
+        (r, Some(sr)) => bincode::serialize(&("RJ-BLOCK-v3", height, timestamp, previous_hash, transactions_root, records_root, genesis_hash, producer, r, sr)),
+        (Some(r), None) => bincode::serialize(&("RJ-BLOCK-v2", height, timestamp, previous_hash, transactions_root, records_root, genesis_hash, producer, r)),
+        (None, None) => bincode::serialize(&("RJ-BLOCK-v1", height, timestamp, previous_hash, transactions_root, records_root, genesis_hash, producer)),
+    };
+    hash_sha512(&data.unwrap())
 }
 
 /// Merkle-Root über eine Liste von Hashes (leere Liste -> Null-Hash)
@@ -63,6 +84,7 @@ impl Block {
             hash: Hash::zero(),
             signature: Vec::new(),
             randao_reveal: None,
+            state_root: None,
         };
         block.hash = block.calculate_hash();
         block
@@ -82,6 +104,7 @@ impl Block {
             hash: Hash::zero(),
             signature: Vec::new(),
             randao_reveal: None,
+            state_root: None,
         };
         block.hash = block.calculate_hash();
         block
@@ -89,34 +112,17 @@ impl Block {
 
     /// Hash über alle Kopfdaten inkl. Producer (Signatur ausgenommen)
     pub fn calculate_hash(&self) -> Hash {
-        if let Some(r) = &self.randao_reveal {
-            let data = bincode::serialize(&(
-                "RJ-BLOCK-v2",
-                self.height,
-                self.timestamp,
-                &self.previous_hash,
-                &self.transactions_root,
-                &self.records_root,
-                self.genesis.as_ref().map(|g| g.hash()),
-                &self.producer,
-                r,
-            ))
-            .unwrap();
-            return hash_sha512(&data);
+        header_hash_parts(self.height, self.timestamp, &self.previous_hash, &self.transactions_root, &self.records_root,
+            self.genesis.as_ref().map(|g| g.hash()), &self.producer, self.randao_reveal.as_ref(), self.state_root.as_ref())
+    }
+
+    /// The header as slashing evidence (everything the hash covers, plus the signature)
+    pub fn header(&self) -> super::transaction::BlockHeader {
+        super::transaction::BlockHeader {
+            height: self.height, timestamp: self.timestamp, previous_hash: self.previous_hash, transactions_root: self.transactions_root,
+            records_root: self.records_root, producer: self.producer.clone(), signature: self.signature.clone(),
+            randao_reveal: self.randao_reveal, state_root: self.state_root,
         }
-        // without a reveal exactly as before v0.7 (existing chains keep their hashes)
-        let data = bincode::serialize(&(
-            "RJ-BLOCK-v1",
-            self.height,
-            self.timestamp,
-            &self.previous_hash,
-            &self.transactions_root,
-            &self.records_root,
-            self.genesis.as_ref().map(|g| g.hash()),
-            &self.producer,
-        ))
-        .unwrap();
-        hash_sha512(&data)
     }
 
     /// Prüfungen ohne Kettenzustand: Hash, Merkle-Roots, Inhalte

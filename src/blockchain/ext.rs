@@ -11,7 +11,7 @@ use super::transaction::{
     MSIG_MAX_OPEN_PROPOSALS, PROPOSAL_MAX_SECS,
 };
 use crate::consensus::finality::{is_slashable, Vote};
-use crate::crypto::{hash_sha512, public_key_to_address, verify_signature};
+use crate::crypto::{public_key_to_address, verify_signature};
 use crate::{Address, Hash, RJError, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -710,10 +710,11 @@ fn vote_data(genesis: &Hash, v: &Vote) -> Vec<u8> {
     crate::consensus::finality::vote_signing_data(genesis, &v.source, &v.target)
 }
 
+/// Hash of an evidence header – exactly Block::calculate_hash (FIX 2026-12-02: the RANDAO reveal
+/// was left out before, so double blocks on RANDAO networks could not be proven)
 pub fn header_hash(h: &BlockHeader) -> Hash {
-    hash_sha512(&bincode::serialize(&(
-        "RJ-BLOCK-v1", h.height, h.timestamp, &h.previous_hash, &h.transactions_root, &h.records_root, None::<Hash>, &h.producer,
-    )).unwrap())
+    super::block::header_hash_parts(h.height, h.timestamp, &h.previous_hash, &h.transactions_root, &h.records_root, None,
+        &h.producer, h.randao_reveal.as_ref(), h.state_root.as_ref())
 }
 
 fn check_block_evidence(c: &Ctx, a: &BlockHeader, b: &BlockHeader) -> Result<()> {

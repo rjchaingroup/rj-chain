@@ -508,6 +508,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         card('Details', '⛓', '<dl class="kv">' +
         '<dt>Hash</dt><dd class="mono">' + esc(b.hash) + '</dd>' +
         '<dt>Previous block</dt><dd class="mono">' + (b.height > 0 ? '<a href="#/block/' + (b.height - 1) + '">' + esc(b.previous_hash) + '</a>' : esc(b.previous_hash)) + '</dd>' +
+        (b.state_root ? '<dt>State root</dt><dd class="mono" title="Merkle root of the whole state after block #' + esc(fmt(b.height - 1)) + '">' + esc(b.state_root) + '</dd>' : '') +
         '<dt>Time</dt><dd>' + when(b.timestamp) + '</dd>' +
         '<dt>Transactions</dt><dd>' + txs.length + '</dd>' +
         '<dt>Records</dt><dd>' + recs.length + '</dd>' +

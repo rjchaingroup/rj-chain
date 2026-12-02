@@ -37,7 +37,7 @@ fn genesis(k: &Keys) -> GenesisConfig {
             gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(k.val.public_key.clone())], record_writers: vec![],
         allocations: k.users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000_000 }).collect(),
-        message: "fuzz".into(), vesting: vec![], fee_per_byte: 1, fee_burn_pct: 30,
+        message: "fuzz".into(), vesting: vec![], fee_per_byte: 1, fee_burn_pct: 30, state_root: true,
     }
 }
 
