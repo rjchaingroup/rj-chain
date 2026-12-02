@@ -45,6 +45,8 @@ a:hover{text-decoration:underline;text-underline-offset:3px}
 .nav{display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
 .nav a{color:var(--dim);font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:9px 14px;border-radius:10px;border:1px solid transparent;transition:all .2s}
 .nav a:hover{color:var(--text);background:rgba(255,255,255,.05);text-decoration:none}
+.nav .ns{display:none}
+.gbar{display:flex;height:10px;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.06);margin:8px 0 4px}.gbar span{display:block;height:100%}
 .nav a.on{color:#03050a;background:var(--cyan);box-shadow:0 0 20px rgba(0,240,255,.4)}
 
 .wrap{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:20px 18px 48px}
@@ -148,8 +150,9 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
 @media (max-width:600px){
   body{font-size:15px}
   .top{padding:12px 16px}.brand-s{display:none}
-  .brand-t{font-size:11px;letter-spacing:.16em}.pill{font-size:10px;padding:2px 7px}
-  .nav{width:100%;flex-wrap:nowrap;gap:2px;padding:4px}.nav a{flex:1;text-align:center;padding:8px 2px;font-size:10.5px;letter-spacing:.03em}
+  .brand-t{font-size:11px;letter-spacing:.16em;white-space:normal}.pill{font-size:10px;padding:2px 7px}
+  .nav .nl{display:none}.nav .ns{display:inline}
+  .nav{width:100%;flex-wrap:wrap;gap:2px;padding:4px}.nav a{flex:1 0 23%;text-align:center;padding:8px 2px;font-size:10.5px;letter-spacing:.03em}
   .st .n{font-size:16px}.st{padding:10px}
   .wrap{padding:16px 12px 40px}
   .dock{grid-template-columns:repeat(2,1fr)}
@@ -175,6 +178,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     <a href="#/tokens" data-p="tokens">Tokens</a>
     <a href="#/dex" data-p="dex">DEX</a>
     <a href="#/network" data-p="network">Network</a>
+    <a href="#/gov" data-p="gov"><span class="nl">Governance</span><span class="ns">Gov</span></a>
     <a href="#/wallet" data-p="wallet">Wallet</a>
     <a href="#/about" data-p="about">About</a>
   </nav>
@@ -667,6 +671,124 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     }).catch(fail);
   }
 
+  // ---------- Governance (rj-testnet-3) ----------
+  var GOV_RJC = { min_fee: 1, fee_per_byte: 1, token_create_fee: 1, min_stake: 1 };
+  function govVal(name, v) {
+    if (v == null) return '<span class="dim">–</span>';
+    if (GOV_RJC[name]) return rjc(v);
+    if (/_pct$/.test(name)) return esc(v) + ' %';
+    if (/_secs$/.test(name)) return esc(dur(Number(v)));
+    return esc(fmt(v));
+  }
+  function dur(s) {
+    if (s >= 86400 && s % 86400 === 0) return (s / 86400) + (s === 86400 ? ' day' : ' days');
+    if (s >= 3600 && s % 3600 === 0) return (s / 3600) + ' h';
+    if (s >= 60 && s % 60 === 0) return (s / 60) + ' min';
+    return s + ' s';
+  }
+  function left(ts) {
+    var d = Math.floor(ts - Date.now() / 1000);
+    if (d <= 0) return 'ended';
+    if (d < 3600) return Math.ceil(d / 60) + ' min left';
+    if (d < 86400) return Math.floor(d / 3600) + ' h left';
+    return Math.floor(d / 86400) + ' days left';
+  }
+  function govChange(c) {
+    if (!c) return '';
+    if (c.kind === 'param') return 'Set <b class="mono">' + esc(c.name) + '</b> to ' + govVal(c.name, c.value);
+    return 'Upgrade to <b class="mono">' + esc(c.name) + '</b> from block ' + blkLink(c.height);
+  }
+  function govState(p) {
+    var m = { voting: 'cyan', passed: 'green', executed: 'green', rejected: 'orange' };
+    return '<span class="chip ' + (m[p.state] || '') + '">' + esc(p.state) + '</span>';
+  }
+  // yes / no / abstain bar + quorum line; while voting the live count (current weights)
+  function govTally(p, cfg) {
+    var r = p.state === 'voting' && p.live ? p.live : p;
+    var y = units(r.yes), no = units(r.no), a = units(r.abstain), tot = units(r.total), cast = y + no + a;
+    var pc = function (x) { return tot > 0n ? Number(x * 10000n / tot) / 100 : 0; };
+    var q = cfg ? cfg.quorum_pct : null, turnout = pc(cast);
+    var need = p.change && p.change.kind === 'upgrade' ? 'more than 2/3 of yes + no' : 'more yes than no';
+    return '<div class="gbar" role="img" aria-label="yes ' + pc(y) + ' %, no ' + pc(no) + ' %, abstain ' + pc(a) + ' % of the total stake">' +
+      '<span style="width:' + pc(y) + '%;background:var(--green,#00ffa3)"></span><span style="width:' + pc(no) + '%;background:#ff4d6d"></span><span style="width:' + pc(a) + '%;background:#8b93a7"></span></div>' +
+      '<p class="small dim">Yes ' + rjv(r.yes) + ' · No ' + rjv(r.no) + ' · Abstain ' + rjv(r.abstain) + ' RJC – turnout ' + turnout.toFixed(1) + ' %' +
+      (q != null ? ' of ' + rjv(r.total) + ' RJC (quorum ' + esc(q) + ' %' + (turnout >= q ? ' ✓' : '') + ')' : '') + '. Passes with ' + need + '.' +
+      (p.state === 'voting' ? ' Weights are counted when the vote ends.' : '') + '</p>';
+  }
+  function gov() {
+    Promise.all([rpc('getGovernance', W ? { address: W.address } : {}), rpc('getChainInfo')]).then(function (r) {
+      var g = r[0], ci = r[1], cfg = g.config;
+      if (!g.enabled) {
+        view.innerHTML = '<div class="page-h"><h1>Governance</h1><span class="chip">' + esc(ci.chainId) + '</span></div>' +
+          card('Not active on this network', '⚖', '<p>On-chain governance is part of <b>rj-testnet-3</b>. This network (' + esc(ci.chainId) + ') does not use it yet, so its rules can only change with a new software version.</p>' +
+            '<p class="small dim">With governance, stakers and delegators vote on fees, fee burn and staking limits, and signal software upgrades. The 1,000,000,000 RJC cap, the emission, block time, finality rules and the signature scheme can never be changed by a vote.</p>');
+        return;
+      }
+      var props = g.proposals || [];
+      var open = props.filter(function (p) { return p.state === 'voting'; });
+      var prow = props.map(function (p) {
+        return '<tr><td><a href="#/gov/' + esc(p.id) + '">' + esc(p.title) + '</a><br><span class="small dim">' + govChange(p.change) + '</span></td><td>' + govState(p) + (p.reason ? '<br><span class="small dim">' + esc(p.reason) + '</span>' : '') + '</td>' +
+          '<td class="dim">' + (p.state === 'voting' ? esc(left(p.end)) : ago(p.end)) + '</td></tr>';
+      }).join('');
+      var pars = (g.params || []).map(function (x) {
+        var changed = x.value !== x.genesis;
+        return '<tr><td class="mono">' + esc(x.name) + '<br><span class="small dim" style="font-family:var(--sans)">' + esc(x.about) + '</span></td><td class="num">' + govVal(x.name, x.value) + (changed ? ' <span class="chip orange">changed</span>' : '') + '</td>' +
+          '<td class="num dim">' + govVal(x.name, x.min) + ' – ' + govVal(x.name, x.max) + '</td></tr>';
+      }).join('');
+      var mine = W ? '<p class="small">Your voting weight: <b>' + rjc(g.votingPower || '0') + '</b>' + (units(g.votingPower) === 0n ? ' – stake or delegate RJC on the <a href="#/network">Network</a> page to vote.' : '') + '</p>' :
+        '<p class="small dim">Unlock your <a href="#/wallet">browser wallet</a> to vote, or use <span class="mono">rj-cli gov-vote ID yes|no|abstain</span>.</p>';
+      view.innerHTML = '<div class="page-h"><h1>Governance</h1><span class="chip cyan">' + fmt(open.length) + ' open</span></div>' +
+        '<section class="glass card"><div class="dock" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));padding:0;margin:0">' +
+        stat(esc(dur(cfg.voting_secs)), 'Voting period', '#00f0ff') + stat(esc(cfg.quorum_pct) + ' %', 'Quorum', '#00ffa3') +
+        stat(rjv(g.totalStake), 'Stake that votes', '#a855f7') + stat(fmt(props.length), 'Proposals', '#ff9f1c') + '</div>' + mine + '</section>' +
+        card('Proposals', '⚖', prow ? '<div class="tbl-wrap"><table><thead><tr><th>Proposal</th><th>Status</th><th>Vote ends</th></tr></thead><tbody>' + prow + '</tbody></table></div>' :
+          '<p class="dim">No proposals yet.</p>') +
+        card('Parameters a vote can change', '⚙', '<div class="tbl-wrap"><table><thead><tr><th>Parameter</th><th class="num">In force</th><th class="num">Allowed range</th></tr></thead><tbody>' + pars + '</tbody></table></div>' +
+          '<p class="small dim">A passed parameter change applies ' + esc(dur(cfg.param_delay_secs)) + ' after the vote. An upgrade signal needs more than 2/3 yes, and its height must lie at least ' + esc(dur(cfg.upgrade_delay_secs)) + ' after the vote. ' +
+          'The 1,000,000,000 RJC cap, the emission, block time, finality rules, allocations, vesting and the signature scheme are not in this list – no vote can change them.</p>' +
+          '<p class="small dim">To propose (needs ' + rjc(((g.params || []).find(function (x) { return x.name === 'min_stake'; }) || {}).value) + ' of own or delegated stake and the creation fee): <span class="mono">rj-cli gov-param NAME VALUE --title "…"</span> or <span class="mono">rj-cli gov-upgrade VERSION HEIGHT --title "…"</span>.</p>');
+      timer = setTimeout(function () { if (view.dataset.p === 'gov') route(); }, 15000);
+    }).catch(fail);
+  }
+  function govProposal(id) {
+    Promise.all([rpc('getGovProposal', { id: id }), rpc('getGovernance', W ? { address: W.address } : {}), rpc('getChainInfo')]).then(function (r) {
+      var d = r[0], g = r[1], ci = r[2], p = d.proposal, cfg = g.config;
+      var myVote = null;
+      var vrows = (d.votes || []).map(function (v) {
+        if (W && rjA(v.voter) === W.address) myVote = v.choice;
+        return '<tr><td>' + aLink(rjA(v.voter)) + '</td><td>' + esc(v.choice) + '</td><td class="num">' + rjv(v.weight) + '</td></tr>';
+      }).join('');
+      var voteBox = '';
+      if (p.state === 'voting') {
+        voteBox = W ? '<p class="small">Your voting weight: <b>' + rjc(g.votingPower || '0') + '</b>' + (myVote ? ' · your vote: <b>' + esc(myVote) + '</b> (a new vote replaces it)' : '') + '</p>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-v="yes">Yes</button><button class="btn ghost" data-v="no">No</button><button class="btn ghost" data-v="abstain">Abstain</button></div><p class="small dim" id="gvMsg"></p>' :
+          '<p class="small dim">Unlock your <a href="#/wallet">browser wallet</a> to vote, or use <span class="mono">rj-cli gov-vote ' + esc(short(p.id)) + ' yes|no|abstain</span> (full id above).</p>';
+      }
+      view.innerHTML = '<a class="back" href="#/gov">← Governance</a><div class="page-h"><h1>' + esc(p.title) + '</h1>' + govState(p) + '</div>' +
+        '<section class="glass card"><dl class="kv">' +
+        '<dt>Change</dt><dd>' + govChange(p.change) + '</dd>' +
+        '<dt>Proposal id</dt><dd class="mono" style="word-break:break-all">' + esc(p.id) + '</dd>' +
+        '<dt>Proposed by</dt><dd>' + aLink(rjA(p.proposer)) + ' in ' + blkLink(p.created_height) + '</dd>' +
+        '<dt>Voting</dt><dd>' + esc(when(p.start)) + ' – ' + esc(when(p.end)) + (p.state === 'voting' ? ' <span class="chip cyan">' + esc(left(p.end)) + '</span>' : '') + '</dd>' +
+        (p.reason ? '<dt>Reason</dt><dd>' + esc(p.reason) + '</dd>' : '') +
+        (p.activate_at ? '<dt>Takes effect</dt><dd>' + esc(when(p.activate_at)) + '</dd>' : '') +
+        (p.closed_height != null ? '<dt>Closed in</dt><dd>' + blkLink(p.closed_height) + '</dd>' : '') +
+        '</dl>' + govTally(p, cfg) + voteBox + '</section>' +
+        card('Votes (' + fmt(d.voteCount) + ')', '✓', vrows ? '<div class="tbl-wrap"><table><thead><tr><th>Voter</th><th>Vote</th><th class="num">Weight now</th></tr></thead><tbody>' + vrows + '</tbody></table></div>' : '<p class="dim">No votes yet.</p>');
+      if (p.state === 'voting' && W) {
+        Array.prototype.forEach.call(view.querySelectorAll('button[data-v]'), function (b) {
+          b.onclick = function () {
+            var m = $('gvMsg'); m.textContent = 'Signing…'; touch();
+            sendExt(ci, { type: 'gov_vote', proposal: p.id, choice: b.dataset.v }, 10000n)
+              .then(function (res) { m.innerHTML = '✓ vote sent – ' + txLink(res.txHash) + '. It counts once the transaction is in a block.'; })
+              .catch(function (e) { m.textContent = e.message || e; });
+          };
+        });
+      }
+      timer = setTimeout(function () { if (view.dataset.p === 'gov' && !/Signing|sent/.test(($('gvMsg') || {}).textContent || '')) route(); }, 15000);
+    }).catch(function (e) { view.innerHTML = '<a class="back" href="#/gov">← Governance</a>' + card('Not found', '⚖', '<p>' + esc(e.message || e) + '</p>'); });
+  }
+
   // ---------- DEX ----------
   function dex() {
     Promise.all([loadTokDec(), rpc('getChainInfo'), rpc('getPools').catch(function () { return { pools: [] }; })]).then(function (r) {
@@ -1122,6 +1244,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     else if (p === 'htlc') htlc(arg);
     else if (p === 'about') about();
     else if (p === 'network') network();
+    else if (p === 'gov') { if (arg) govProposal(arg); else gov(); }
     else if (p === 'dex') dex();
     else { view.dataset.p = 'home'; home(); }
     window.scrollTo(0, 0);
