@@ -1,3 +1,4 @@
+use super::errors;
 use super::handlers::handle_rpc_request;
 use super::types::{RpcRequest, RpcResponse};
 use crate::node::Node;
@@ -8,6 +9,7 @@ use axum::{
     routing::get,
     Router,
 };
+use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,17 +122,20 @@ impl RateLimiter {
 }
 
 #[derive(Clone)]
-struct AppState {
-    node: Arc<Mutex<Node>>,
-    limiter: Arc<RateLimiter>,
+pub(super) struct AppState {
+    pub(super) node: Arc<Mutex<Node>>,
+    pub(super) limiter: Arc<RateLimiter>,
+    pub(super) hub: Arc<super::ws::Hub>,
 }
 
 /// Startet JSON-RPC (POST /) und Block-Explorer (GET /). Standard: nur lokal (127.0.0.1).
 pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Result<()> {
     let limiter = Arc::new(RateLimiter::from_env());
+    let hub = super::ws::Hub::start(node.clone());
     let app = Router::new()
         .route("/", get(explorer).post(rpc_handler))
         .route("/rpc", axum::routing::post(rpc_handler))
+        .route("/ws", get(super::ws::ws_handler))
         .route("/pq.js", get(pq_js))
         .route("/bin/blocks", get(bin_get_blocks).post(bin_submit_blocks))
         .route("/metrics", get(metrics))
@@ -138,9 +143,9 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
-        .with_state(AppState { node, limiter: limiter.clone() });
+        .with_state(AppState { node, limiter: limiter.clone(), hub });
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("🌐 RPC + Explorer: http://{}", addr);
+    println!("🌐 RPC + Explorer: http://{}  (WebSocket: ws://{}/ws)", addr, addr);
     if limiter.rate > 0.0 {
         println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP from proxy header" } else { "" });
     }
@@ -149,7 +154,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
 
 /// Schutz gegen DNS-Rebinding: fremde Webseiten dürfen den lokalen Node nicht ansprechen.
 /// Erlaubt sind nur Host-Namen, die direkt auf diesen Rechner zeigen (oder per RJ_CHAIN_HOSTS freigegeben sind).
-fn host_allowed(headers: &HeaderMap) -> bool {
+pub(super) fn host_allowed(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else { return true };
     let name = if host.starts_with('[') { host.split(']').next().unwrap_or("").trim_start_matches('[') } else { host.split(':').next().unwrap_or("") };
     if matches!(name, "localhost" | "127.0.0.1" | "::1") {
@@ -217,29 +222,84 @@ async fn pq_js(headers: HeaderMap) -> Response {
     ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], PQ_JS).into_response()
 }
 
-async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(request): Json<RpcRequest>) -> Response {
+/// Most requests in one JSON-RPC batch (an array of requests)
+pub const MAX_BATCH: usize = 100;
+
+async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     if !host_allowed(&headers) {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
     let ip = st.limiter.client_ip(peer.ip(), &headers);
+    match dispatch_text(&st, ip, &body).await {
+        Some(v) => {
+            // a refused single request keeps HTTP 429, so plain HTTP clients can back off
+            let limited = v.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_i64()) == Some(errors::RATE_LIMITED as i64);
+            let code = if limited { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::OK };
+            (code, Json(v)).into_response()
+        }
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// One JSON-RPC message (single request or batch) from HTTP or WebSocket → the answer
+/// (None for a batch of only notifications – not used by RJ clients, kept for the standard).
+pub(super) async fn dispatch_text(st: &AppState, ip: IpAddr, body: &[u8]) -> Option<Value> {
+    let v: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => return Some(err_json(Value::Null, errors::PARSE_ERROR, format!("Parse error: {}", e))),
+    };
+    match v {
+        Value::Array(list) => {
+            if list.is_empty() {
+                return Some(err_json(Value::Null, errors::INVALID_REQUEST, "Empty batch"));
+            }
+            if list.len() > MAX_BATCH {
+                return Some(err_json(Value::Null, errors::LIMIT_EXCEEDED, format!("At most {} requests per batch", MAX_BATCH)));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for r in list {
+                out.push(dispatch_one(st, ip, r).await);
+            }
+            Some(Value::Array(out))
+        }
+        v => Some(dispatch_one(st, ip, v).await),
+    }
+}
+
+fn err_json(id: Value, code: i32, msg: impl Into<String>) -> Value {
+    serde_json::to_value(RpcResponse::error(id, code, msg)).unwrap_or(Value::Null)
+}
+
+async fn dispatch_one(st: &AppState, ip: IpAddr, v: Value) -> Value {
+    let id = v.get("id").cloned().unwrap_or(Value::Null);
+    let request: RpcRequest = match serde_json::from_value(v) {
+        Ok(r) => r,
+        Err(_) => return err_json(id, errors::INVALID_REQUEST, "Invalid request: expected {\"jsonrpc\":\"2.0\",\"method\":…,\"params\":…,\"id\":…}"),
+    };
     RPC_REQUESTS.fetch_add(1, Ordering::Relaxed);
     if !st.limiter.allow(ip) {
         RPC_LIMITED.fetch_add(1, Ordering::Relaxed);
-        return (StatusCode::TOO_MANY_REQUESTS, Json(RpcResponse::error(request.id, -32005, "Too many requests – please wait a moment"))).into_response();
+        let r = RpcResponse::error_data(request.id, errors::RATE_LIMITED, "Too many requests – please wait a moment", serde_json::json!({ "retryAfter": 1 }));
+        return serde_json::to_value(r).unwrap_or(Value::Null);
     }
     let is_faucet = request.method == "faucet";
     let now = chrono::Utc::now().timestamp();
     if is_faucet {
         if let Some(wait) = st.limiter.faucet_wait(ip, now) {
             let msg = format!("This IP already received test RJC – try again in {} min", (wait + 59) / 60);
-            return Json(RpcResponse::error(request.id, -32000, msg)).into_response();
+            return serde_json::to_value(RpcResponse::error_data(request.id, errors::FAUCET_COOLDOWN, msg, serde_json::json!({ "retryAfter": wait }))).unwrap_or(Value::Null);
         }
     }
-    let resp: RpcResponse = handle_rpc_request(&st.node, request);
+    // the handlers take the node lock and verify signatures – keep that off the async threads
+    let node = st.node.clone();
+    let resp = match tokio::task::spawn_blocking(move || handle_rpc_request(&node, request)).await {
+        Ok(r) => r,
+        Err(_) => RpcResponse::error(id, errors::INTERNAL, "Internal error"),
+    };
     if is_faucet && resp.error.is_none() {
         st.limiter.faucet_used(ip, now);
     }
-    Json(resp).into_response()
+    serde_json::to_value(resp).unwrap_or(Value::Null)
 }
 
 static RPC_REQUESTS: AtomicU64 = AtomicU64::new(0);

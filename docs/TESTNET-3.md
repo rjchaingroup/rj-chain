@@ -188,6 +188,51 @@ Stake-weighted on-chain votes, as in section 11 of the white paper. Enable it in
   the block (RANDAO reveal and state root included). Before, double blocks on RANDAO networks could
   not be proven. Evidence headers carry the two optional fields.
 
+## WebSocket and error codes (since v0.7)
+
+Node-side only, no genesis change: works on every network.
+
+- **WebSocket** at `ws://HOST:PORT/ws` (`wss://` behind the tunnel). Every JSON-RPC method works
+  over it as over HTTP, plus live subscriptions:
+
+  ```
+  → {"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"topic":"newHeads"}}
+  ← {"jsonrpc":"2.0","id":1,"result":"s1"}
+  ← {"jsonrpc":"2.0","method":"subscription","params":{"subscription":"s1","topic":"newHeads","result":{"height":12,"hash":"…","stateRoot":"…",…}}}
+  ```
+
+  | topic       | pushes                                                                        |
+  |-------------|-------------------------------------------------------------------------------|
+  | `newHeads`  | every new block (summary + state root); `reorg: true` on the first block after a switch to another branch |
+  | `finalized` | the final checkpoint moved (`height`, `hash`, `epoch`)                        |
+  | `address`   | transactions from or to one address as they land in blocks (`params: {"topic":"address","address":"RJ…"}`) |
+
+  `unsubscribe` with `["s1"]` stops one. One poller per node reads the chain 4× per second and
+  feeds all connections. Limits: `RJ_WS_MAX` connections in total (500), `RJ_WS_PER_IP` (8),
+  16 subscriptions per connection, 4 MB per message; requests count against the normal rate
+  limit. A client that reads too slowly gets `{"method":"lagged"}` and should re-read the head.
+  The server pings every 30 s so proxies keep the socket open.
+- **Batches**: a JSON array of up to 100 requests, over HTTP and WebSocket.
+- **Error codes** (same for HTTP and WebSocket; table in `src/rpc/errors.rs`):
+
+  | code   | meaning                                                                   |
+  |--------|---------------------------------------------------------------------------|
+  | -32700 | body is not valid JSON (before: plain-text HTTP 400 from the framework)   |
+  | -32600 | not a JSON-RPC request / empty batch                                      |
+  | -32601 | unknown method (message names it)                                         |
+  | -32602 | parameter missing or malformed                                            |
+  | -32603 | internal error                                                            |
+  | -32001 | not found                                                                 |
+  | -32002 | refused; `data.reason` = `insufficient_balance`, `fee_too_low`, `bad_nonce`, `nonce_pending`, `too_many_pending`, `duplicate`, `mempool_full`, `bad_signature`, `wrong_chain`, `unknown_token`, `token_exists`, `bad_amount`, `not_allowed`, `bad_time`, `bad_block`, `not_active` or `invalid` |
+  | -32003 | faucet already paid this IP/address; `data.retryAfter` in seconds (before: -32000 / -32002) |
+  | -32004 | feature off on this node or network (faucet, state roots)                 |
+  | -32005 | rate limit; `data.retryAfter`; HTTP 429 for a single request              |
+  | -32006 | too many subscriptions, batch entries or connections                      |
+
+  Messages stay English sentences for people; programs use `code` and `data`. `sendRawTransactions`
+  results carry `code` and `reason` per refused transaction. Older clients keep working: the
+  `code`/`message` fields are unchanged in form, `data` is new and optional.
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

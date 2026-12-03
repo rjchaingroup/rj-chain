@@ -10,6 +10,8 @@
 //! Testnetz:  faucet (nur wenn der Node mit --faucet-wallet gestartet wurde)
 //! Schreiben: sendRawTransaction (fertig signierte Transaktion), submitRecord (fertig signierter Record)
 //! Private Schlüssel werden NIE an den Node geschickt – signiert wird in der Wallet.
+//! Error codes: see rpc::errors. The same methods work over the WebSocket (rpc::ws), which also
+//! has subscribe/unsubscribe for live pushes.
 use super::types::{RpcRequest, RpcResponse};
 use crate::blockchain::{Block, Record, Transaction};
 use crate::crypto::{address_to_string, public_key_to_address, string_to_address};
@@ -18,9 +20,7 @@ use crate::{Address, Hash};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-const INVALID_PARAMS: i32 = -32602;
-const NOT_FOUND: i32 = -32001;
-const REJECTED: i32 = -32002;
+use super::errors::*;
 
 fn validators_json(c: &crate::blockchain::Blockchain) -> Vec<Value> {
     let set = c.validators();
@@ -135,7 +135,7 @@ fn record_json(b: &Block, r: &Record) -> Value {
     })
 }
 
-fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
+pub(crate) fn tx_json(b: Option<&Block>, t: &Transaction) -> Value {
     json!({
         "hash": t.hash().to_hex(),
         "from": address_to_string(&t.from),
@@ -172,6 +172,21 @@ fn finality_json(n: &Node) -> Value {
         "evidence": f.evidence.len(),
         "lastVoteEpoch": f.last_vote.as_ref().map(|v| v.target.epoch),
     })
+}
+
+/// Faucet refusals: switched off, already paid (with seconds to wait) or busy
+pub fn faucet_error(id: Value, msg: String) -> RpcResponse {
+    let msg = msg.trim_start_matches("Invalid transaction: ").to_string();
+    if msg.contains("not enabled") {
+        return RpcResponse::error(id, UNAVAILABLE, msg);
+    }
+    if msg.contains("busy") {
+        return RpcResponse::error_data(id, RATE_LIMITED, msg, json!({ "retryAfter": 60 }));
+    }
+    if let Some(min) = msg.split("try again in ").nth(1).and_then(|r| r.split(' ').next()).and_then(|m| m.parse::<i64>().ok()) {
+        return RpcResponse::error_data(id, FAUCET_COOLDOWN, msg, json!({ "retryAfter": min * 60 }));
+    }
+    RpcResponse::error(id, REJECTED, msg)
 }
 
 /// Most transactions per sendRawTransactions call
@@ -220,7 +235,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         let mut n = node.lock().unwrap_or_else(|p| p.into_inner());
         let results: Vec<Value> = checked.into_iter().map(|r| match r.and_then(|t| n.submit_prevalidated(t).map_err(|e| e.to_string())) {
             Ok(h) => json!({ "txHash": h.to_hex() }),
-            Err(e) => json!({ "error": e }),
+            Err(e) => json!({ "error": e, "code": REJECTED, "reason": reason(&e) }),
         }).collect();
         let accepted = results.iter().filter(|r| r.get("txHash").is_some()).count();
         return RpcResponse::success(id, json!({ "accepted": accepted, "results": results }));
@@ -282,7 +297,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "getStateProof" => {
             let c = &n.chain;
             if !c.state_root_on() {
-                return RpcResponse::error(id, INVALID_PARAMS, "This network has no state roots");
+                return RpcResponse::error(id, UNAVAILABLE, "This network has no state roots");
             }
             let Some(a) = parse_address(param(p, "address", 0)) else {
                 return RpcResponse::error(id, INVALID_PARAMS, "address missing or invalid");
@@ -672,7 +687,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "faucet" => match parse_address(param(p, "address", 0)) {
             Some(a) => match n.faucet_claim(a, chrono::Utc::now().timestamp()) {
                 Ok(h) => RpcResponse::success(id, json!({ "txHash": h.to_hex(), "status": "pending" })),
-                Err(e) => RpcResponse::error(id, REJECTED, e.to_string()),
+                Err(e) => faucet_error(id, e.to_string()),
             },
             None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (expected RJ + 64 hex characters)"),
         },
@@ -705,7 +720,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 None => RpcResponse::error(id, INVALID_PARAMS, "Expected params.record (signed record)"),
             }
         }
-        _ => RpcResponse::error(id, -32601, "Method not found"),
+        _ => RpcResponse::error(id, METHOD_NOT_FOUND, format!("Method not found: {}", req.method)),
     }
 }
 
