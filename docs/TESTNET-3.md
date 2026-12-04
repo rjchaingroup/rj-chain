@@ -233,6 +233,22 @@ Node-side only, no genesis change: works on every network.
   results carry `code` and `reason` per refused transaction. Older clients keep working: the
   `code`/`message` fields are unchanged in form, `data` is new and optional.
 
+## Address checksum (since v0.7)
+
+Addresses keep their form `RJ` + 64 hex characters, but are now **written with a checksum in the
+upper/lower case of the letters** (same idea as Ethereum EIP-55):
+
+- hex letter *i* is upper case when nibble *i* of `SHA-256("RJ-ADDR-v1:" + lower-case hex)` is ≥ 8
+- node, rj-cli, explorer, wallet and the TRON bridge print addresses this way
+- input in **mixed case must match the checksum** – one mistyped character is refused with
+  "address checksum is wrong" (about 24 checked letters per address, so a typo slips through with a
+  chance of roughly 1 in 16 million)
+- input in only lower case or only upper case is still accepted (old addresses, QR codes) – it has
+  no checksum, so wallets should always show and copy the checksummed form
+- the address itself (the 32 bytes) is unchanged: no genesis change, testnet-2 addresses stay valid
+- test vector: 32 bytes `0xab` → `RJaBAbabAbABaBAbAbaBababAbAbaBaBAbAbABaBAbaBABABaBaBAbabaBAbabAbAB`
+  (checked in Rust, in the explorer's JavaScript and in the bridge contract)
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

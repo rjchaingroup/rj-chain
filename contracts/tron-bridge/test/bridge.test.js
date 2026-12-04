@@ -82,12 +82,17 @@ describe("RJBridge", function () {
     await bridge.mint(RJTX, user.address, 900n, await sign([g[0], g[1]], d));
     await token.connect(user).approve(await bridge.getAddress(), 900n);
     await reverts(bridge.connect(user).burn(100n, "RJxyz"), "BadRjAddress");
-    await reverts(bridge.connect(user).burn(100n, "RJ" + "AB".repeat(32)), "BadRjAddress");
-    const rc = await (await bridge.connect(user).burn(400n, RJ)).wait();
+    // checksum (same vector as src/crypto/address.rs checksum_known_vector)
+    const CS = "RJaBAbabAbABaBAbAbaBababAbAbaBaBAbAbABaBAbaBABABaBaBAbabaBAbabAbAB";
+    await reverts(bridge.connect(user).burn(100n, "RJA" + CS.slice(3)), "BadRjAddress"); // one letter wrong case
+    await reverts(bridge.connect(user).burn(100n, "RJ" + "gg".repeat(32)), "BadRjAddress");
+    await (await bridge.connect(user).burn(100n, CS)).wait();
+    await (await bridge.connect(user).burn(100n, "RJ" + "AB".repeat(32))).wait(); // all upper case = no checksum
+    const rc = await (await bridge.connect(user).burn(200n, RJ)).wait();
     const ev = rc.logs.map((l) => { try { return bridge.interface.parseLog(l); } catch (e) { return null; } }).find((x) => x && x.name === "BurnedForRJ");
-    expect(ev.args.burnId).to.equal(1n);
+    expect(ev.args.burnId).to.equal(3n);
     expect(ev.args.from).to.equal(user.address);
-    expect(ev.args.amount).to.equal(400n);
+    expect(ev.args.amount).to.equal(200n);
     expect(ev.args.rjAddress).to.equal(RJ);
     expect(await token.totalSupply()).to.equal(500n);
     // cannot burn someone else's tokens

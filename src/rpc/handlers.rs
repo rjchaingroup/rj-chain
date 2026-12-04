@@ -14,7 +14,7 @@
 //! has subscribe/unsubscribe for live pushes.
 use super::types::{RpcRequest, RpcResponse};
 use crate::blockchain::{Block, Record, Transaction};
-use crate::crypto::{address_to_string, public_key_to_address, string_to_address};
+use crate::crypto::{address_to_string, public_key_to_address};
 use crate::node::Node;
 use crate::{Address, Hash};
 use serde_json::{json, Value};
@@ -78,16 +78,7 @@ fn htlc_json(h: &crate::blockchain::chain::Htlc, now: i64) -> Value {
 }
 
 fn parse_address(v: Option<&Value>) -> Option<crate::Address> {
-    let s = v?.as_str()?;
-    string_to_address(s).or_else(|| {
-        let b = hex::decode(s.trim_start_matches("0x")).ok()?;
-        if b.len() != 32 {
-            return None;
-        }
-        let mut a = [0u8; 32];
-        a.copy_from_slice(&b);
-        Some(a)
-    })
+    crate::crypto::address::parse_address_str(v?.as_str()?).ok()
 }
 
 fn parse_hash(v: Option<&Value>) -> Option<Hash> {
@@ -324,7 +315,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 };
                 RpcResponse::success(id, v)
             }
-            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)"),
         },
         "getBlock" => {
             let h = param(p, "height", 0).and_then(|v| v.as_u64());
@@ -469,7 +460,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     "transactions": out.into_iter().take(limit).collect::<Vec<_>>(),
                 }))
             }
-            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)"),
         },
         "getTopAccounts" => {
             let limit = param(p, "limit", 0).and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 100) as usize;
@@ -523,7 +514,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                     "receivedCount": total,
                 }))
             }
-            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)"),
         },
         // all vesting schedules of the genesis (insider allocations are public)
         "getVesting" => {
@@ -682,14 +673,14 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 }).collect();
                 RpcResponse::success(id, json!({ "tokens": v }))
             }
-            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (expected RJ + 64 hex characters)"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)"),
         },
         "faucet" => match parse_address(param(p, "address", 0)) {
             Some(a) => match n.faucet_claim(a, chrono::Utc::now().timestamp()) {
                 Ok(h) => RpcResponse::success(id, json!({ "txHash": h.to_hex(), "status": "pending" })),
                 Err(e) => faucet_error(id, e.to_string()),
             },
-            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (expected RJ + 64 hex characters)"),
+            None => RpcResponse::error(id, INVALID_PARAMS, "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)"),
         },
         "getMempool" => RpcResponse::success(id, json!({ "transactions": n.mempool_txs.len(), "records": n.mempool_records.len() })),
         "verifyChain" => {

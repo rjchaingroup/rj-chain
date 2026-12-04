@@ -231,7 +231,7 @@ pub fn parse_sub(p: &Value) -> Result<Sub, String> {
         "finalized" => Ok(Sub::Finalized),
         "address" => {
             let s = p.get("address").or_else(|| p.get(1)).and_then(|v| v.as_str()).ok_or("Expected params.address")?;
-            crate::crypto::string_to_address(s).map(Sub::Address).ok_or_else(|| "Invalid address (expected RJ + 64 hex characters)".to_string())
+            crate::crypto::string_to_address(s).map(Sub::Address).ok_or_else(|| "Invalid address (RJ + 64 hex characters; mixed case must match the checksum)".to_string())
         }
         t => Err(format!("Unknown topic {} (newHeads, finalized or address)", t)),
     }

@@ -107,6 +107,22 @@ async function rjToTron(cfg, st, wallet) {
   }
 }
 
+// "RJ" + lower-case hex, or null. Mixed case must match the RJ Chain checksum (src/crypto/address.rs).
+function normRj(a) {
+  if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) return null;
+  const h = a.slice(2), low = h.toLowerCase();
+  if (/[a-f]/.test(h) && /[A-F]/.test(h)) {
+    const d = require("crypto").createHash("sha256").update("RJ-ADDR-v1:" + low).digest();
+    for (let i = 0; i < 64; i++) {
+      const c = h[i];
+      if (c <= "9") continue;
+      const nib = (d[i >> 1] >> (i % 2 ? 0 : 4)) & 15;
+      if ((nib >= 8) !== (c <= "F")) return null;
+    }
+  }
+  return "RJ" + low;
+}
+
 async function tronToRj(cfg, st) {
   const url = cfg.tronApi + "/v1/contracts/" + cfg.tronBridge + "/events?event_name=BurnedForRJ&only_confirmed=true&order_by=block_timestamp,asc&limit=200";
   const r = await fetch(url);
@@ -115,8 +131,8 @@ async function tronToRj(cfg, st) {
   for (const ev of j.data || []) {
     const id = String(ev.result.burnId), ref = "tron:" + id;
     if (st.burns[id] === "done") continue;
-    const amount = BigInt(ev.result.amount), rjAddr = String(ev.result.rjAddress);
-    if (!/^RJ[0-9a-f]{64}$/.test(rjAddr) || amount <= 0n) { st.burns[id] = "invalid"; continue; }
+    const amount = BigInt(ev.result.amount), rjAddr = normRj(String(ev.result.rjAddress));
+    if (!rjAddr || amount <= 0n) { st.burns[id] = "invalid"; continue; }
     const mine = cfg.me.replace(/^RJ/, "").toLowerCase();
     const p = (ms.proposals || []).find((x) => x.reference === ref && x.state !== "cancelled");
     const cli = (args) => {
@@ -160,5 +176,5 @@ async function main() {
   }
 }
 
-module.exports = { tronToEvm, parseMemo, mintDigest, units8 };
+module.exports = { tronToEvm, parseMemo, mintDigest, units8, normRj };
 if (require.main === module) main();

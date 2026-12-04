@@ -13,6 +13,15 @@ function evmToTron(evm) {
 }
 
 describe("guardian", function () {
+  it("normalises RJ addresses and refuses a wrong checksum", () => {
+    const CS = "RJaBAbabAbABaBAbAbaBababAbAbaBaBAbAbABaBAbaBABABaBaBAbabaBAbabAbAB";
+    expect(G.normRj(CS)).to.equal("RJ" + "ab".repeat(32));
+    expect(G.normRj("RJ" + "ab".repeat(32))).to.equal("RJ" + "ab".repeat(32));
+    expect(G.normRj("RJ" + "AB".repeat(32))).to.equal("RJ" + "ab".repeat(32));
+    expect(G.normRj("RJA" + CS.slice(3))).to.equal(null);
+    expect(G.normRj("RJ1234")).to.equal(null);
+  });
+
   it("TRON address round trip, checksum and memo parsing", async () => {
     const [a] = await ethers.getSigners();
     const t = evmToTron(a.address);

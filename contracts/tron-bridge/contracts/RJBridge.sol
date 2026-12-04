@@ -161,11 +161,35 @@ contract RJBridge {
         return a;
     }
 
+    /// "RJ" + 64 hex characters. All lower or all upper case is accepted; mixed case must match the
+    /// RJ Chain address checksum: hex letter i is upper case when nibble i of
+    /// SHA-256("RJ-ADDR-v1:" + lower-case hex) is >= 8 (same rule as src/crypto/address.rs).
     function _validRj(bytes calldata a) private pure returns (bool) {
         if (a.length != 66 || a[0] != "R" || a[1] != "J") return false;
+        bytes memory low = new bytes(64);
+        bool hasUp;
+        bool hasLow;
         for (uint256 i = 2; i < 66; i++) {
             bytes1 c = a[i];
-            if (!((c >= "0" && c <= "9") || (c >= "a" && c <= "f"))) return false;
+            if (c >= "0" && c <= "9") {
+                low[i - 2] = c;
+            } else if (c >= "a" && c <= "f") {
+                low[i - 2] = c;
+                hasLow = true;
+            } else if (c >= "A" && c <= "F") {
+                low[i - 2] = bytes1(uint8(c) | 0x20);
+                hasUp = true;
+            } else {
+                return false;
+            }
+        }
+        if (!(hasUp && hasLow)) return true;
+        bytes32 d = sha256(abi.encodePacked("RJ-ADDR-v1:", low));
+        for (uint256 i = 0; i < 64; i++) {
+            bytes1 c = a[i + 2];
+            if (c <= "9") continue;
+            uint8 nib = i % 2 == 0 ? uint8(d[i / 2]) >> 4 : uint8(d[i / 2]) & 0x0f;
+            if ((nib >= 8) != (c <= "F")) return false;
         }
         return true;
     }

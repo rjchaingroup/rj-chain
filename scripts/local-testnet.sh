@@ -15,7 +15,7 @@ start)
   mkdir -p "$D"
   if [ ! -d "$D/node1" ]; then
     for u in u1 u2 u3; do "$B/rj-cli" --wallet "$D/$u.json" new >/dev/null; done
-    A=(); for u in u1 u2 u3; do A+=(--alloc "$("$B/rj-cli" --wallet "$D/$u.json" address | grep -o 'RJ[0-9a-f]*'):1000000"); done
+    A=(); for u in u1 u2 u3; do A+=(--alloc "$("$B/rj-cli" --wallet "$D/$u.json" address | grep -o 'RJ[0-9a-fA-F]*'):1000000"); done
     "$B/rj-chain" testnet --nodes $N --out "$D" --chain-id rj-local-3 --block-time 1 \
       --pos-stake 100000 --min-stake 10000 --era-blocks 20 --unbonding-secs 60 "${A[@]}" ${RJ_GENESIS_EXTRA:-}
   fi

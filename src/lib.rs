@@ -168,13 +168,7 @@ pub mod hexaddr {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<[u8; 32], D::Error> {
         if d.is_human_readable() {
             let s = String::deserialize(d)?;
-            let v = hex::decode(s.trim_start_matches("RJ").trim_start_matches("0x")).map_err(serde::de::Error::custom)?;
-            if v.len() != 32 {
-                return Err(serde::de::Error::custom("address must be 32 bytes"));
-            }
-            let mut a = [0u8; 32];
-            a.copy_from_slice(&v);
-            Ok(a)
+            crate::crypto::address::parse_address_str(&s).map_err(serde::de::Error::custom)
         } else {
             <[u8; 32]>::deserialize(d)
         }

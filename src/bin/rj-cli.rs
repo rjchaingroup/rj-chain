@@ -2,6 +2,17 @@
 use clap::{Parser, Subcommand};
 use rj_chain::blockchain::{Record, Transaction, TxAction};
 use rj_chain::crypto::{address_to_string, public_key_to_address, string_to_address, KeyPair};
+
+/// Reason why an address was refused (format or checksum), for error messages.
+fn addr_err(s: &str) -> String {
+    if !s.starts_with("RJ") {
+        return format!("invalid address {s}: must start with RJ");
+    }
+    match rj_chain::crypto::parse_address_str(s) {
+        Err(e) => format!("invalid address {s}: {e}"),
+        Ok(_) => format!("invalid address {s}"),
+    }
+}
 use rj_chain::units::{format_rjc, parse_rjc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -344,7 +355,7 @@ enum Commands {
 }
 
 fn parse_addrs(s: &str) -> Result<Vec<[u8; 32]>, String> {
-    s.split(',').map(|a| string_to_address(a.trim()).ok_or_else(|| format!("invalid address {}", a))).collect()
+    s.split(',').map(|a| string_to_address(a.trim()).ok_or_else(|| addr_err(a.trim()))).collect()
 }
 
 /// amount × (100 − pct) / 100, rounded down
@@ -391,7 +402,7 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
     let r: Result<(), String> = async {
         match &cli.command {
             Commands::TokenSetOwner { symbol, to, fee } => {
-                let to = string_to_address(to).ok_or("invalid address")?;
+                let to = string_to_address(to).ok_or_else(|| addr_err(to))?;
                 let v = submit_token(rpc, kp.as_ref().unwrap(), to, TxAction::TokenSetOwner { symbol: symbol.to_uppercase() }, fee_of(fee)?).await?;
                 println!("🔑 {} now owned by {}", symbol.to_uppercase(), address_to_string(&to));
                 tx_line(&v);
@@ -419,12 +430,12 @@ async fn run_ext(cli: &Cli) -> Option<Result<(), String>> {
                     Commands::MultisigPay { to, amount, asset, .. } => {
                         let asset = asset.to_uppercase();
                         let dec = asset_decimals(rpc, &asset).await?;
-                        MsigOp::Transfer { asset, to: string_to_address(to).ok_or("invalid address")?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
+                        MsigOp::Transfer { asset, to: string_to_address(to).ok_or_else(|| addr_err(to))?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
                     }
                     Commands::MultisigMint { symbol, to, amount, .. } => {
                         let symbol = symbol.to_uppercase();
                         let dec = token_decimals(rpc, &symbol).await?;
-                        MsigOp::TokenMint { symbol, to: string_to_address(to).ok_or("invalid address")?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
+                        MsigOp::TokenMint { symbol, to: string_to_address(to).ok_or_else(|| addr_err(to))?, amount: parse_units(amount, dec).filter(|a| *a > 0).ok_or("invalid amount")? }
                     }
                     Commands::MultisigOwners { owners, threshold, .. } => MsigOp::SetOwners { owners: parse_addrs(owners)?, threshold: *threshold },
                     _ => unreachable!(),
@@ -768,7 +779,7 @@ async fn run(cli: Cli) -> i32 {
         Commands::Send { to, amount, fee } => {
             let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
             let Some(to_addr) = string_to_address(&to) else {
-                eprintln!("❌ Invalid recipient address (expected RJ + 64 hex characters)");
+                eprintln!("❌ Recipient: {}", addr_err(&to));
                 return 1;
             };
             let (Some(amount), Some(fee)) = (parse_rjc(&amount).filter(|a| *a > 0), parse_rjc(&fee)) else {
@@ -873,7 +884,7 @@ async fn run(cli: Cli) -> i32 {
         Commands::TokenSend { symbol, to, amount, fee } => {
             let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
             let symbol = symbol.to_uppercase();
-            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Invalid recipient address (expected RJ + 64 hex characters)"); return 1; };
+            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Recipient: {}", addr_err(&to)); return 1; };
             let dec = match token_decimals(rpc, &symbol).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
             let (Some(amt), Some(fee)) = (parse_units(&amount, dec).filter(|a| *a > 0), parse_rjc(&fee)) else {
                 eprintln!("❌ Invalid amount or fee ({} has {} decimals)", symbol, dec);
@@ -888,7 +899,7 @@ async fn run(cli: Cli) -> i32 {
             let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
             let symbol = symbol.to_uppercase();
             let to_addr = match to {
-                Some(t) => match string_to_address(&t) { Some(a) => a, None => { eprintln!("❌ Invalid recipient address"); return 1; } },
+                Some(t) => match string_to_address(&t) { Some(a) => a, None => { eprintln!("❌ Recipient: {}", addr_err(&t)); return 1; } },
                 None => public_key_to_address(&kp.public_key),
             };
             let dec = match token_decimals(rpc, &symbol).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };
@@ -908,7 +919,7 @@ async fn run(cli: Cli) -> i32 {
         Commands::HtlcLock { to, amount, hash, expires, asset, fee } => {
             let Some(kp) = load_wallet(&cli.wallet) else { return 1 };
             let asset = asset.to_uppercase();
-            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Invalid recipient address"); return 1; };
+            let Some(to_addr) = string_to_address(&to) else { eprintln!("❌ Recipient: {}", addr_err(&to)); return 1; };
             let hashlock = match hex::decode(hash.trim().trim_start_matches("0x")) { Ok(h) if h.len() == 32 => h, _ => { eprintln!("❌ --hash must be a SHA-256 hash (64 hex characters)"); return 1; } };
             let Some(timelock) = parse_expiry(&expires, chrono::Utc::now().timestamp()) else { eprintln!("❌ Invalid --expires (e.g. 30m, 12h, 2d)"); return 1; };
             let dec = match asset_decimals(rpc, &asset).await { Ok(d) => d, Err(e) => { eprintln!("❌ {}", e); return 1; } };

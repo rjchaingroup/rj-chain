@@ -293,9 +293,47 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     if (d < 86400) return Math.floor(d / 3600) + ' h ago';
     return new Date(ts * 1000).toLocaleString(LOC);
   }
-  function rjA(a) { a = String(a || ''); return /^RJ/.test(a) ? a : 'RJ' + a; }
+  // Address checksum (same rule as src/crypto/address.rs): hex letter i upper case when nibble i of
+  // SHA-256("RJ-ADDR-v1:" + lower-case hex) >= 8. Lower/upper-only input is accepted, mixed case must match.
+  var SHA_K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  function sha256(bytes) {
+    var l = bytes.length, n = ((l + 9 + 63) >> 6) << 6, m = new Uint8Array(n), i, j;
+    m.set(bytes); m[l] = 0x80; var bits = l * 8;
+    for (i = 0; i < 4; i++) m[n - 1 - i] = (bits >>> (8 * i)) & 255;
+    m[n - 5] = Math.floor(bits / 4294967296) & 255;
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Array(64);
+    function r(x, k) { return (x >>> k) | (x << (32 - k)); }
+    for (j = 0; j < n; j += 64) {
+      for (i = 0; i < 16; i++) w[i] = (m[j + 4 * i] << 24) | (m[j + 4 * i + 1] << 16) | (m[j + 4 * i + 2] << 8) | m[j + 4 * i + 3];
+      for (i = 16; i < 64; i++) w[i] = (w[i - 16] + (r(w[i - 15], 7) ^ r(w[i - 15], 18) ^ (w[i - 15] >>> 3)) + w[i - 7] + (r(w[i - 2], 17) ^ r(w[i - 2], 19) ^ (w[i - 2] >>> 10))) | 0;
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (i = 0; i < 64; i++) {
+        var t1 = (h + (r(e, 6) ^ r(e, 11) ^ r(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) | 0;
+        var t2 = ((r(a, 2) ^ r(a, 13) ^ r(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0; H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    var out = new Uint8Array(32);
+    for (i = 0; i < 8; i++) { out[4 * i] = H[i] >>> 24; out[4 * i + 1] = (H[i] >>> 16) & 255; out[4 * i + 2] = (H[i] >>> 8) & 255; out[4 * i + 3] = H[i] & 255; }
+    return out;
+  }
+  function rjChecksum(h) {
+    h = h.toLowerCase();
+    var d = sha256(new TextEncoder().encode('RJ-ADDR-v1:' + h)), o = '';
+    for (var i = 0; i < 64; i++) { var nib = (d[i >> 1] >> (i % 2 ? 0 : 4)) & 15, ch = h[i]; o += (nib >= 8 && ch > '9') ? ch.toUpperCase() : ch; }
+    return o;
+  }
+  // '' when ok, otherwise the reason. Accepts RJ + 64 hex.
+  function addrErr(a) {
+    if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) return 'Invalid address – expected RJ + 64 hex characters.';
+    var h = a.slice(2);
+    if (/[a-f]/.test(h) && /[A-F]/.test(h) && rjChecksum(h) !== h) return 'Address checksum is wrong – probably a typo. Copy the address again.';
+    return '';
+  }
+  function rjA(a) { a = String(a || '').replace(/^RJ/, ''); return /^[0-9a-fA-F]{64}$/.test(a) ? 'RJ' + rjChecksum(a) : 'RJ' + a; }
   function when(ts) { return new Date(ts * 1000).toLocaleString(LOC); }
-  function aLink(a) { return '<a class="addr" href="#/address/' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</a>'; }
+  function aLink(a) { a = rjA(a); return '<a class="addr" href="#/address/' + esc(a) + '" title="' + esc(a) + '">' + esc(short(a)) + '</a>'; }
   function txLink(h) { return '<a class="hash" href="#/tx/' + esc(h) + '" title="' + esc(h) + '">' + esc(short(h)) + '</a>'; }
   function blkLink(h) { return '<a href="#/block/' + esc(h) + '">#' + esc(fmt(h)) + '</a>'; }
   function card(title, icon, body, extra) { return '<section class="glass card"' + (extra || '') + '><h2><span class="ic" aria-hidden="true">' + icon + '</span>' + title + '</h2>' + body + '</section>'; }
@@ -756,7 +794,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
       var d = r[0], g = r[1], ci = r[2], p = d.proposal, cfg = g.config;
       var myVote = null;
       var vrows = (d.votes || []).map(function (v) {
-        if (W && rjA(v.voter) === W.address) myVote = v.choice;
+        if (W && rjA(v.voter).toLowerCase() === W.address.toLowerCase()) myVote = v.choice;
         return '<tr><td>' + aLink(rjA(v.voter)) + '</td><td>' + esc(v.choice) + '</td><td class="num">' + rjv(v.weight) + '</td></tr>';
       }).join('');
       var voteBox = '';
@@ -874,7 +912,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
       $('fForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var a = $('fAddr').value.trim(), m = $('fMsg'), b = $('fBtn');
-        if (!/^RJ[0-9a-fA-F]{64}$/.test(a)) { m.className = 'err'; m.textContent = 'Invalid address – expected RJ + 64 hex characters.'; return; }
+        if (addrErr(a)) { m.className = 'err'; m.textContent = addrErr(a); return; }
         b.disabled = true; m.textContent = '';
         rpc('faucet', { address: a }).then(function (r) {
           m.className = 'err ok';
@@ -896,7 +934,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   function unb64(s) { var r = atob(s), a = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) a[i] = r.charCodeAt(i); return a; }
   function wLoad() { try { return JSON.parse(localStorage.getItem(WKEY) || 'null'); } catch (e) { return null; } }
   function wSave(o) { localStorage.setItem(WKEY, JSON.stringify(o)); }
-  function addrOf(pk) { return crypto.subtle.digest('SHA-512', pk).then(function (h) { return 'RJ' + hex(new Uint8Array(h).slice(0, 32)); }); }
+  function addrOf(pk) { return crypto.subtle.digest('SHA-512', pk).then(function (h) { return rjA(hex(new Uint8Array(h).slice(0, 32))); }); }
   function deriveKey(pw, salt, iter) {
     return crypto.subtle.importKey('raw', te.encode(pw), 'PBKDF2', false, ['deriveKey']).then(function (k) {
       return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: iter }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -911,8 +949,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     return deriveKey(pw, unb64(o.salt), o.iter).then(function (k) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, k, unb64(o.ct)); })
       .then(function (pt) {
         pt = new Uint8Array(pt);
-        if (o.kind === 'seed') { var kp = RJPQ.keygen(pt); return { pk: kp.publicKey, sk: kp.secretKey, seed: pt, address: o.address }; }
-        return { pk: unhex(o.public_key), sk: pt, address: o.address };
+        if (o.kind === 'seed') { var kp = RJPQ.keygen(pt); return { pk: kp.publicKey, sk: kp.secretKey, seed: pt, address: rjA(o.address) }; }
+        return { pk: unhex(o.public_key), sk: pt, address: rjA(o.address) };
       }, function () { throw new Error('Wrong password'); });
   }
   function touch() { clearTimeout(wTimer); wTimer = setTimeout(function () { W = null; if (view.dataset.p === 'wallet') route(); }, LOCK_MS); }
@@ -1060,7 +1098,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     touch();
     var to = $('sTo').value.trim(), amt = parseRjc($('sAmt').value), fee = parseRjc($('sFee').value), m = $('sMsg'), b = $('sBtn');
     m.className = 'err'; m.textContent = '';
-    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
+    if (addrErr(to)) { m.textContent = 'Recipient: ' + addrErr(to); return; }
     if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
     if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most 8 decimals).'; return; }
     if (fee === null) { m.textContent = 'Invalid fee (at most 8 decimals).'; return; }
@@ -1087,7 +1125,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     var opt = $('tSym').selectedOptions[0], sym = opt.value, dec = Number(opt.dataset.dec);
     var to = $('tTo').value.trim(), amt = parseTok($('tAmt').value, dec), fee = parseRjc($('tFee').value), m = $('tMsg'), b = $('tBtn');
     m.className = 'err'; m.textContent = '';
-    if (!/^RJ[0-9a-fA-F]{64}$/.test(to)) { m.textContent = 'Invalid recipient address (RJ + 64 hex characters).'; return; }
+    if (addrErr(to)) { m.textContent = 'Recipient: ' + addrErr(to); return; }
     if (to.toLowerCase() === W.address.toLowerCase()) { m.textContent = 'You cannot send to your own address.'; return; }
     if (amt === null || amt <= 0n) { m.textContent = 'Invalid amount (at most ' + dec + ' decimals).'; return; }
     if (fee === null) { m.textContent = 'Invalid fee (at most 8 decimals).'; return; }
@@ -1216,7 +1254,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     var q = $('q').value.trim(), err = $('searchErr');
     err.textContent = '';
     if (!q) return;
-    if (/^RJ[0-9a-fA-F]{64}$/.test(q)) location.hash = '#/address/' + q;
+    if (/^RJ[0-9a-fA-F]{64}$/.test(q)) { if (addrErr(q)) { err.textContent = addrErr(q); return; } location.hash = '#/address/' + rjA(q); }
     else if (/^#?\d+$/.test(q)) location.hash = '#/block/' + q.replace('#', '');
     else if (/^(0x)?[0-9a-fA-F]{64,128}$/.test(q)) location.hash = '#/tx/' + q.replace(/^0x/, '');
     else if (/^[A-Za-z][A-Za-z0-9]{1,9}$/.test(q)) location.hash = '#/token/' + q.toUpperCase();
