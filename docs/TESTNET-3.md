@@ -249,6 +249,20 @@ upper/lower case of the letters** (same idea as Ethereum EIP-55):
 - test vector: 32 bytes `0xab` → `RJaBAbabAbABaBAbAbaBababAbAbaBaBAbAbABaBAbaBABABaBaBAbabaBAbabAbAB`
   (checked in Rust, in the explorer's JavaScript and in the bridge contract)
 
+## Security fixes before the launch (04.12.2026)
+
+- **Withdraw after leaving the set:** a validator that left the active set can withdraw only one era
+  after the change – finality may still weigh the previous set's votes during that era, so its stake
+  stays slashable until then.
+- **Hard cap check in O(1):** `issued` = genesis + reserved emission + fixed block rewards paid
+  (burns not subtracted, rebuilt by replay) – the cap check no longer walks all accounts per block.
+- **Client IP behind a proxy:** `RJ_TRUST_PROXY=1` (or `cloudflare`) now reads **only**
+  `CF-Connecting-IP`; `RJ_TRUST_PROXY=xff` reads `X-Real-IP` or the last `X-Forwarded-For` entry
+  (own nginx). Headers are believed only when the connection comes from loopback/a private network,
+  so a client that reaches the node directly cannot pick its own IP.
+- **IPv6 rate limits per /64:** RPC rate limit, faucet cooldown and WebSocket connections per IP
+  count a whole IPv6 /64 network as one client (an attacker usually owns a /64 = 2^64 addresses).
+
 ## Switch and rollback
 
 - testnet-2 data and binaries stay archived (as for every upgrade before); explorer/seed URL switch

@@ -165,7 +165,7 @@ pub(super) async fn ws_handler(ws: WebSocketUpgrade, State(st): State<AppState>,
     if !host_allowed(&headers) {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
-    let ip = st.limiter.client_ip(peer.ip(), &headers);
+    let ip = super::server::RateLimiter::key(st.limiter.client_ip(peer.ip(), &headers));
     if !st.hub.enter(ip) {
         return (StatusCode::TOO_MANY_REQUESTS, "too many WebSocket connections").into_response();
     }

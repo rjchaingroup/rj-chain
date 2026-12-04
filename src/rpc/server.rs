@@ -29,12 +29,17 @@ const PQ_JS: &str = include_str!("../../web/vendor/pq.min.js");
 ///   RJ_RPC_RATE      Anfragen pro Sekunde und IP (Standard 20, 0 = aus)
 ///   RJ_RPC_BURST     kurzzeitige Spitze (Standard 100)
 ///   RJ_FAUCET_IP_COOLDOWN  Sekunden zwischen Faucet-Auszahlungen pro IP (Standard 3600)
-///   RJ_TRUST_PROXY=1 Client-IP aus CF-Connecting-IP / X-Forwarded-For lesen (nur hinter eigenem Proxy/Tunnel setzen!)
+///   RJ_TRUST_PROXY=1 (or "cloudflare") client IP from CF-Connecting-IP only;
+///   RJ_TRUST_PROXY=xff client IP from X-Real-IP or the LAST X-Forwarded-For entry (own nginx etc.).
+///   Proxy headers are only believed when the connection itself comes from loopback/a private
+///   network (the local tunnel/proxy) – a direct client can never choose its own IP.
+///   IPv6 clients are limited per /64 network (one customer line), not per single address.
 pub struct RateLimiter {
     rate: f64,
     burst: f64,
     faucet_cooldown: i64,
     trust_proxy: bool,
+    xff: bool,
     buckets: Mutex<HashMap<IpAddr, (f64, Instant)>>,
     faucet: Mutex<HashMap<IpAddr, i64>>,
 }
@@ -49,27 +54,50 @@ impl RateLimiter {
             env_num("RJ_RPC_RATE", 20.0),
             env_num("RJ_RPC_BURST", 100.0),
             env_num("RJ_FAUCET_IP_COOLDOWN", crate::node::FAUCET_COOLDOWN),
-            matches!(std::env::var("RJ_TRUST_PROXY").as_deref(), Ok("1") | Ok("true") | Ok("yes")),
+            matches!(std::env::var("RJ_TRUST_PROXY").as_deref(), Ok("1") | Ok("true") | Ok("yes") | Ok("cloudflare") | Ok("xff")),
         )
+        .with_xff(matches!(std::env::var("RJ_TRUST_PROXY").as_deref(), Ok("xff")))
+    }
+    pub fn with_xff(mut self, xff: bool) -> Self {
+        self.xff = xff;
+        self
     }
     pub fn new(rate: f64, burst: f64, faucet_cooldown: i64, trust_proxy: bool) -> Self {
-        RateLimiter { rate, burst: burst.max(1.0), faucet_cooldown, trust_proxy, buckets: Mutex::new(HashMap::new()), faucet: Mutex::new(HashMap::new()) }
+        RateLimiter { rate, burst: burst.max(1.0), faucet_cooldown, trust_proxy, xff: false, buckets: Mutex::new(HashMap::new()), faucet: Mutex::new(HashMap::new()) }
     }
 
     /// Echte Client-IP: hinter eigenem Proxy aus dem Header, sonst die Verbindungs-IP
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        if self.trust_proxy {
-            let h = headers
-                .get("cf-connecting-ip")
-                .or_else(|| headers.get("x-real-ip"))
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string())
-                .or_else(|| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|s| s.split(',').next()).map(|s| s.to_string()));
+        if self.trust_proxy && is_local_proxy(peer) {
+            let h = if self.xff {
+                headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string())
+                    // the last entry is the one our own proxy appended; earlier ones are client-made
+                    .or_else(|| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|s| s.rsplit(',').next()).map(|s| s.to_string()))
+            } else {
+                headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()).map(|s| s.to_string())
+            };
             if let Some(ip) = h.and_then(|s| s.trim().parse().ok()) {
                 return ip;
             }
         }
         peer
+    }
+
+    /// Bucket key: IPv4 as is, IPv6 per /64 (an attacker usually owns a whole /64).
+    pub(super) fn key(ip: IpAddr) -> IpAddr {
+        match ip {
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return IpAddr::V4(v4);
+                }
+                let s = v6.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+            v4 => v4,
+        }
     }
 
     /// Lokale Aufrufe ohne Proxy (eigene Nodes, rj-cli) sind nicht begrenzt
@@ -91,7 +119,7 @@ impl RateLimiter {
             let (rate, burst) = (self.rate, self.burst);
             b.retain(|_, (t, last)| (*t + now.duration_since(*last).as_secs_f64() * rate) < burst);
         }
-        let e = b.entry(ip).or_insert((self.burst, now));
+        let e = b.entry(Self::key(ip)).or_insert((self.burst, now));
         e.0 = (e.0 + now.duration_since(e.1).as_secs_f64() * self.rate).min(self.burst);
         e.1 = now;
         if e.0 >= 1.0 {
@@ -108,7 +136,7 @@ impl RateLimiter {
             return None;
         }
         let f = self.faucet.lock().unwrap_or_else(|p| p.into_inner());
-        f.get(&ip).map(|t| self.faucet_cooldown - (now - t)).filter(|w| *w > 0)
+        f.get(&Self::key(ip)).map(|t| self.faucet_cooldown - (now - t)).filter(|w| *w > 0)
     }
 
     pub fn faucet_used(&self, ip: IpAddr, now: i64) {
@@ -117,7 +145,15 @@ impl RateLimiter {
         if f.len() > 50_000 {
             f.retain(|_, t| now - *t < cd);
         }
-        f.insert(ip, now);
+        f.insert(Self::key(ip), now);
+    }
+}
+
+/// The connection comes from the machine itself or a private network (where our proxy runs).
+fn is_local_proxy(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private()) || (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
 
@@ -411,11 +447,42 @@ mod tests {
 
     #[test]
     fn proxy_header_only_when_trusted() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", "198.51.100.7, 10.0.0.1".parse().unwrap());
-        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        h.insert("x-forwarded-for", "6.6.6.6, 198.51.100.7".parse().unwrap());
+        h.insert("cf-connecting-ip", "203.0.113.9".parse().unwrap());
+        let peer = ip("127.0.0.1");
+        // not trusted: the connection's own address
         assert_eq!(RateLimiter::new(1.0, 1.0, 1, false).client_ip(peer, &h), peer);
-        assert_eq!(RateLimiter::new(1.0, 1.0, 1, true).client_ip(peer, &h), "198.51.100.7".parse::<IpAddr>().unwrap());
+        // cloudflare mode: only CF-Connecting-IP
+        let cf = RateLimiter::new(1.0, 1.0, 1, true);
+        assert_eq!(cf.client_ip(peer, &h), ip("203.0.113.9"));
+        let mut only_xff = HeaderMap::new();
+        only_xff.insert("x-forwarded-for", "6.6.6.6".parse().unwrap());
+        only_xff.insert("x-real-ip", "6.6.6.7".parse().unwrap());
+        assert_eq!(cf.client_ip(peer, &only_xff), peer, "client-made headers are ignored in cloudflare mode");
+        // xff mode: last X-Forwarded-For entry (appended by our proxy), never the client-made first one
+        let x = RateLimiter::new(1.0, 1.0, 1, true).with_xff(true);
+        h.remove("cf-connecting-ip");
+        assert_eq!(x.client_ip(peer, &h), ip("198.51.100.7"));
+        // a direct (non-local) client can never choose its IP by header
+        assert_eq!(cf.client_ip(ip("8.8.8.8"), &h), ip("8.8.8.8"));
+        assert_eq!(x.client_ip(ip("2001:db8::1"), &h), ip("2001:db8::1"));
+    }
+
+    #[test]
+    fn ipv6_limited_per_64() {
+        let l = RateLimiter::new(1.0, 2.0, 3600, false);
+        let now = Instant::now();
+        assert!(l.allow_at("2001:db8:1:2::1".parse().unwrap(), now));
+        assert!(l.allow_at("2001:db8:1:2::ffff".parse().unwrap(), now));
+        assert!(!l.allow_at("2001:db8:1:2:abcd::9".parse().unwrap(), now), "same /64 shares one bucket");
+        assert!(l.allow_at("2001:db8:1:3::1".parse().unwrap(), now), "other /64 has its own");
+        l.faucet_used("2001:db8:1:2::1".parse().unwrap(), 1000);
+        assert!(l.faucet_wait("2001:db8:1:2::42".parse().unwrap(), 1001).is_some());
+        assert!(l.faucet_wait("::ffff:1.2.3.4".parse().unwrap(), 1001).is_none());
+        l.faucet_used("1.2.3.4".parse().unwrap(), 1000);
+        assert!(l.faucet_wait("::ffff:1.2.3.4".parse().unwrap(), 1001).is_some(), "IPv4-mapped = same IPv4");
     }
 
     #[test]

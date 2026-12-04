@@ -403,11 +403,23 @@ fn pos_era_change_unstake_withdraw() {
     s.block(vec![t(&u, addr(&u), TxAction::Unstake { amount: 2_000_000 }, 1, n)]).unwrap();
     assert!(s.block(vec![t(&u, addr(&u), TxAction::Withdraw, 1, n + 1)]).is_err());
     assert!(s.block(vec![t(&u, addr(&u), TxAction::Unstake { amount: 1 }, 1, n + 1)]).is_err(), "nothing bonded left");
-    // run until the next era removed it and the unbonding time passed
-    while s.chain.validators().contains(&u.public_key) || s.time() < s.chain.x.stakes[&addr(&u)].unbonding[0].1 {
+    let filler = |s: &mut S| {
         let n = s.nonce(&s.users[1]);
         let x = { let mut x = Transaction::new("test", addr(&s.users[1]), [9; 32], 1, 0, n); x.sign(&s.users[1]).unwrap(); x };
         s.block(vec![x]).unwrap();
+    };
+    // run until the next era removed it from the active set
+    while s.chain.validators().contains(&u.public_key) {
+        filler(&mut s);
+    }
+    // finality may still weigh the previous set during this era → still slashable, no withdraw
+    assert!(s.chain.validators_before(s.chain.height() + 1).is_some_and(|p| p.contains(&u.public_key)));
+    let n = s.nonce(&u);
+    let e = s.block(vec![t(&u, addr(&u), TxAction::Withdraw, 1, n)]).unwrap_err().to_string();
+    assert!(e.contains("previous validator set"), "{e}");
+    // one era later the previous set no longer counts; also wait for the unbonding time
+    while s.chain.validators_before(s.chain.height() + 1).is_some() || s.time() < s.chain.x.stakes[&addr(&u)].unbonding[0].1 {
+        filler(&mut s);
     }
     let before = s.chain.get_balance(&addr(&u));
     let n = s.nonce(&u);
@@ -840,8 +852,12 @@ fn supply_hard_cap_one_billion() {
         let b = c.build_block(&v, vec![], vec![], ts).unwrap();
         c.apply_block(b, true).unwrap();
         assert!(c.total_supply() <= MAX_SUPPLY);
+        assert_eq!(c.issued, c.total_supply(), "no burns: the O(1) counter equals the real supply");
     }
     assert_eq!(c.total_supply(), MAX_SUPPLY - COIN, "one reward of 2 RJC fits, the next would cross the cap");
+    // the counter is rebuilt identically from the blocks (it is never stored)
+    let again = Blockchain::replay(c.genesis.clone(), c.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.issued, c.issued);
 }
 
 #[test]

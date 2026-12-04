@@ -182,6 +182,9 @@ pub struct Ctx<'a> {
     pub time: i64,
     /// validator set that verifies this block
     pub set: &'a ValidatorSet,
+    /// the set before `set` during the first era after the change (finality may still count its
+    /// votes, so its members stay slashable); None afterwards
+    pub prev_set: Option<&'a ValidatorSet>,
     /// hash of block 0 (finality votes sign it)
     pub genesis_hash: &'a Hash,
 }
@@ -495,6 +498,10 @@ pub fn apply(c: &Ctx, l: &mut Ledger, tx: &Transaction, cost: u64) -> Result<()>
             // an active validator stays fully slashable: withdraw only after it left the set
             if c.set.contains(&s.public_key) {
                 return bad("Still in the active validator set – wait for the next era");
+            }
+            // finality also weighs votes of the previous set: stay slashable until that set is gone too
+            if c.prev_set.is_some_and(|p| p.contains(&s.public_key)) {
+                return bad("Was in the previous validator set – wait until one era after the change");
             }
             let ready: u64 = s.unbonding.iter().filter(|u| u.1 <= c.time).map(|u| u.0).sum();
             if ready == 0 {

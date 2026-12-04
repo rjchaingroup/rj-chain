@@ -97,6 +97,10 @@ pub struct Blockchain {
     /// Merkle root of the state after the last block (networks with `state_root` only, else zero).
     /// The next block must carry it.
     pub state_root: Hash,
+    /// RJC ever issued: genesis allocations + genesis stakes + reserved emission + fixed block
+    /// rewards paid so far. Burns are not subtracted, so `issued <= MAX_SUPPLY` is a safe, O(1)
+    /// upper bound for the hard cap (rebuilt by replay, never stored).
+    pub issued: u64,
 }
 
 impl Blockchain {
@@ -178,6 +182,7 @@ impl Blockchain {
             tx_index: HashMap::new(),
             record_index: HashMap::new(),
             state_root: Hash::zero(),
+            issued: total,
         };
         chain.update_state_root();
         Ok(chain)
@@ -381,12 +386,21 @@ impl Blockchain {
         v
     }
     fn ctx(&self, height: u64, time: i64) -> ext::Ctx<'_> {
-        ext::Ctx { g: &self.rules, height, time, set: self.validators_at(height), genesis_hash: &self.blocks[0].hash }
+        ext::Ctx { g: &self.rules, height, time, set: self.validators_at(height), prev_set: self.validators_before(height), genesis_hash: &self.blocks[0].hash }
     }
     /// Validator set that verifies the block at `height`
     pub fn validators_at(&self, height: u64) -> &ValidatorSet {
         let i = self.vsets.partition_point(|(h, _)| *h <= height);
         &self.vsets[i.saturating_sub(1)].1
+    }
+    /// The set that was active before the one verifying `height`, but only during the first era
+    /// after the change – finality may still weigh that set's votes then (None otherwise).
+    pub fn validators_before(&self, height: u64) -> Option<&ValidatorSet> {
+        let era = self.genesis.staking.as_ref().map(|s| s.era_blocks).unwrap_or(0);
+        let i = self.vsets.partition_point(|(h, _)| *h <= height);
+        let j = i.checked_sub(2)?;
+        let since = self.vsets[i - 1].0;
+        (height < since.saturating_add(era)).then(|| &self.vsets[j].1)
     }
     /// Validator set for the next block
     pub fn validators(&self) -> &ValidatorSet {
@@ -742,8 +756,10 @@ impl Blockchain {
             Some(s) => s.block_reward,
             None => 0,
         };
-        let cap_ok = self.genesis.emission_total() > 0
-            || self.total_supply().saturating_add(reward) <= crate::units::MAX_SUPPLY;
+        // O(1): with emission the reward is reserved in the genesis; a fixed reward stops once
+        // everything ever issued (burns not subtracted) would cross the cap
+        let fixed_reward = self.genesis.emission_total() == 0;
+        let cap_ok = !fixed_reward || self.issued.saturating_add(reward) <= crate::units::MAX_SUPPLY;
         if reward > 0 && cap_ok {
             // the producer's delegators get their part, as with fees
             if let (std::collections::hash_map::Entry::Vacant(e), Some(x)) = (l.x.stakes.entry(producer_addr), self.x.stakes.get(&producer_addr)) {
@@ -754,6 +770,8 @@ impl Blockchain {
             let b = l.balances.get(&producer_addr).or_else(|| self.balances.get(&producer_addr)).copied().unwrap_or(0);
             l.balances.insert(producer_addr, Self::add(b, keep)?);
         }
+        // counted only once the block is really taken over (below)
+        let newly_issued = if reward > 0 && cap_ok && fixed_reward { reward } else { 0 };
         let slashed = block.transactions.iter().any(|t| matches!(t.action, TxAction::SlashVotes { .. } | TxAction::SlashBlocks { .. }));
 
         // Übernehmen (only the changed entries)
@@ -785,6 +803,7 @@ impl Blockchain {
         }
         let height = block.height;
         self.blocks.push(block);
+        self.issued = self.issued.saturating_add(newly_issued);
         // (after the push: the era's last block counts too)
         // PoS: new validator set at every era boundary, and right after a slashing
         if let Some(st) = &self.genesis.staking {
