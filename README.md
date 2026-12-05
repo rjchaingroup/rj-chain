@@ -42,14 +42,19 @@ Also from the RJ Chain team: the **[Bitcoin Quantum Risk Checker](https://rjchai
 Anyone can run an **observer node**: it downloads every block, checks every signature and rule itself, and serves the explorer and RPC. Only the validators listed in the genesis file produce blocks.
 
 ### Quick start – one command
-**Linux / macOS** (x86_64 or ARM64, also Apple M-chips):
+**Linux** (x86_64 or ARM64):
 ```bash
 curl -sSfL https://rjchain.pw/install.sh | sh
 ```
-**Windows** (PowerShell, no admin rights needed):
+**Windows 10/11** (64-bit) – open PowerShell as a **normal user** (not as administrator), no admin rights needed:
 ```powershell
 irm https://rjchain.pw/install.ps1 | iex
 ```
+
+> **macOS:** the current release (0.6.0) has no macOS build yet – the installer stops with a clear message. Build from source in the meantime (`cargo build --release`) or wait for the next release.
+>
+> **Windows SmartScreen / Defender:** the binaries are not code-signed yet, so Windows may warn the first time `rj-chain.exe` starts. The installer checks the SHA-256 of the download against the value built into the script; you can compare it with [`SHA256SUMS`](https://rjchain.pw/dl/SHA256SUMS).
+
 On Windows the node starts hidden after every sign-in (scheduled task) at below-normal priority; on macOS it
 runs as a background launchd agent; on Linux as a systemd service. Laptops are fine: after sleep the node
 simply catches up.
