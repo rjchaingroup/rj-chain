@@ -1,0 +1,60 @@
+
+<div class="grid">
+  <div class="card"><span class="big">2,420 B</span><p>ML-DSA-44 signature (Bitcoin Schnorr: 64 B)</p></div>
+  <div class="card"><span class="big">1,312 B</span><p>public key (Bitcoin: 32–33 B)</p></div>
+  <div class="card"><span class="big">3,857 B</span><p>simple RJ Chain transfer, binary</p></div>
+  <div class="card"><span class="big">~11,800 tx/s</span><p>block verification on one 12-thread desktop CPU</p></div>
+</div>
+<div class="doc" style="margin-top:28px">
+<h2>Why we wrote this</h2>
+<p>Bitcoin, Ethereum and most other chains sign with elliptic curves (ECDSA, Schnorr, Ed25519). A large quantum computer could break them with Shor's algorithm. The proposed fix – post-quantum signatures – is well known, but there is little data from <b>running</b> a chain with them. RJ Chain has used post-quantum signatures from its first block, so we publish our measurements.</p>
+<h2>What RJ Chain uses</h2>
+<div class="tablewrap"><table>
+<tr><th>Part</th><th>RJ Chain</th><th>Quantum-safe?</th></tr>
+<tr><td>Block, transaction, wallet and validator signatures</td><td>ML-DSA-44 (NIST FIPS 204), hedged signing</td><td>Yes (NIST security category 2)</td></tr>
+<tr><td>Hashes (blocks, IDs, RANDAO)</td><td>SHA-512</td><td>Yes – Grover's algorithm leaves ~256-bit security</td></tr>
+<tr><td>Addresses</td><td>Hash of the public key (<code>RJ…</code> + checksum)</td><td>Yes – key hidden until the first spend</td></tr>
+<tr><td>Browser wallet</td><td>ML-DSA in JavaScript (noble-post-quantum)</td><td>Yes</td></tr>
+<tr><td>Bridge to TRON</td><td>TRON-side contract verifies ECDSA (<code>ecrecover</code>)</td><td>No – limited by TRON; protected by caps and a guardian</td></tr>
+</table></div>
+
+<h2>Measured: signatures</h2>
+<p>Pure-Rust implementation (RustCrypto <code>ml-dsa</code>), one core of an Intel Core i5-10400 desktop under normal background load:</p>
+<div class="tablewrap"><table>
+<tr><th>Operation</th><th>Per second, 1 core</th></tr>
+<tr><td>Sign (ML-DSA-44)</td><td>521 – 639</td></tr>
+<tr><td>Verify (ML-DSA-44)</td><td>2,475 – 3,345</td></tr>
+</table></div>
+<p>Verification is the number that matters for a node. It is slower than elliptic curves but parallelises well: we verify all signatures of a block on all cores before applying it.</p>
+
+<h2>Measured: blocks</h2>
+<div class="tablewrap"><table>
+<tr><th>Transfers per block</th><th>Block size</th><th>Verify + apply</th><th>Throughput</th></tr>
+<tr><td>100</td><td>0.78 MB</td><td>17.9 ms</td><td>~5,600 tx/s</td></tr>
+<tr><td>500</td><td>3.87 MB</td><td>51.7 ms</td><td>~9,700 tx/s</td></tr>
+<tr><td>2,000</td><td>15.45 MB</td><td>169.3 ms</td><td>~11,800 tx/s</td></tr>
+</table></div>
+<p>CPU is not the bottleneck – <b>size is</b>. 2,000 transfers make a 15 MB block. On a three-validator test network with 5-second blocks we reached ~390 tx/s, and ~670 tx/s with 1-second blocks, after switching block storage and sync from JSON to a binary format and bundling transaction gossip.</p>
+
+<h2>What this means for Bitcoin</h2>
+<div class="tablewrap"><table>
+<tr><th></th><th>Bitcoin today (P2WPKH)</th><th>Same transfer with ML-DSA-44 (estimate)</th></tr>
+<tr><td>Signature + public key</td><td>~105 B</td><td>3,732 B</td></tr>
+<tr><td>Typical 1-input, 2-output transaction</td><td>~141 vB</td><td>~1,050 vB (witness discount applied)</td></tr>
+<tr><td>Transactions per 1 MvB block</td><td>~7,000</td><td>~950</td></tr>
+</table></div>
+<p>So a straight switch would cut Bitcoin's capacity by roughly 7× and raise fees per payment accordingly. That is why Bitcoin developers look at smaller schemes, at optional quantum-safe outputs (BIP-360) and at long migration periods. Hash-based signatures (SLH-DSA, ~7.9 KB) are even larger; Falcon (~0.7 KB) is smaller but harder to implement safely.</p>
+
+<h2>Lessons from running a post-quantum chain</h2>
+<ol>
+<li><b>Charge fees per byte.</b> A post-quantum signature is ~40× larger, so a flat fee lets spam fill blocks. RJ Chain charges a minimum fee plus a rate per byte.</li>
+<li><b>Use binary formats everywhere.</b> JSON doubles the size (7.7 KB vs 3.9 KB per transfer). Binary block storage and sync removed our biggest slowdown.</li>
+<li><b>Verify in parallel, before taking locks.</b> Signature checks are independent – spreading them over all cores turned ~3,000 checks/s into ~11,800 tx/s.</li>
+<li><b>Keep the public key out of the address.</b> Like Bitcoin's P2WPKH, an <code>RJ…</code> address is a hash. Even a future break of ML-DSA would only expose keys that have already signed.</li>
+<li><b>Store a 32-byte seed, not the expanded key.</b> FIPS 204 allows deriving the full 2,560-byte secret from a 32-byte seed – backups stay as short as today's wallets.</li>
+</ol>
+
+<h2>Limits of this report</h2>
+<p>RJ Chain is a <b>test network</b> (three validators, little real traffic). Throughput numbers come from local benchmark networks, not from mainnet load. Bitcoin numbers are rounded estimates for comparison. The full code is open source (MIT) and the benchmark can be repeated with <code>cargo run --release --example bench -- micro</code>.</p>
+</div>
+<div class="warn"><strong>Note:</strong> RJ Chain and RJC are in test phase. Nothing on this page is an offer to buy tokens or financial advice.</div>

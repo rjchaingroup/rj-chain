@@ -1,0 +1,42 @@
+{
+ "checker_faq": [
+  [
+   "Can quantum computers steal Bitcoin today?",
+   "No. No existing quantum computer can break Bitcoin's elliptic-curve signatures. The risk is about the future: estimates range from the early 2030s to several decades."
+  ],
+  [
+   "Which Bitcoin addresses are at risk from quantum computers?",
+   "Addresses whose public key is already on the blockchain: Taproot (bc1p) addresses, any address you already spent from that still holds coins, and the early P2PK outputs from 2009–2010 (well over 1 million BTC)."
+  ],
+  [
+   "Is my bc1q address quantum-safe?",
+   "A bc1q address you have never spent from only shows a hash of the public key, which quantum computers cannot reverse in a useful way. After the first spend the key is public, so move any remaining coins to a new address."
+  ],
+  [
+   "Is it safe to enter my address here?",
+   "Yes – an address is public information. The check reads the public history via the mempool.space API and we do not store it. Never enter a private key or seed phrase on any website."
+  ],
+  [
+   "What is Bitcoin doing about quantum computers?",
+   "Developers are designing quantum-safe signature types (for example BIP-360) that could be added with a soft fork. How and when coins must move is still being debated."
+  ]
+ ],
+ "report_faq": [
+  [
+   "How big is an ML-DSA signature?",
+   "ML-DSA-44 (NIST FIPS 204) signatures are 2,420 bytes and public keys 1,312 bytes, compared with 64 and 32–33 bytes for Bitcoin's Schnorr signatures."
+  ],
+  [
+   "Is a post-quantum blockchain slower?",
+   "Signing and verifying is slower than with elliptic curves, but verification parallelises well. In our test a desktop CPU verified about 11,800 transfers per second. The real cost is block size and bandwidth."
+  ],
+  [
+   "Would Bitcoin need bigger blocks for quantum safety?",
+   "With ML-DSA-44 a typical payment would grow from ~141 to ~1,050 virtual bytes, so the same block would hold about 7× fewer transactions unless signatures get smaller or rules change."
+  ],
+  [
+   "Is RJ Chain live?",
+   "RJ Chain runs as a public test network. It is not a mainnet and RJC test coins have no value."
+  ]
+ ]
+}
