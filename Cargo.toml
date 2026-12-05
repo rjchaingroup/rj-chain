@@ -19,7 +19,7 @@ name = "rj-watch"
 path = "src/bin/rj-watch.rs"
 
 [dependencies]
-sha2 = "0.10"
+sha2 = "0.11"
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 getrandom = "0.2"
 hex = "0.4"
