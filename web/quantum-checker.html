@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bitcoin Quantum Risk Checker – Is Your Wallet Exposed?</title>
+<meta name="description" content="Free Bitcoin quantum risk checker for one address or a whole wallet (xpub, scanned in your browser): see which coins have an exposed public key and what to do.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://rjchain.pw/quantum-checker">
+<meta property="og:type" content="article"><meta property="og:url" content="https://rjchain.pw/quantum-checker"><meta property="og:title" content="Bitcoin Quantum Risk Checker – Is Your Wallet Exposed?"><meta property="og:description" content="Free Bitcoin quantum risk checker for one address or a whole wallet (xpub, scanned in your browser): see which coins have an exposed public key and what to do."><meta property="og:site_name" content="RJ Chain">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#03050a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2303050a'/%3E%3Cpath d='M16 4 27 10v12L16 28 5 22V10z' fill='none' stroke='%2300f0ff' stroke-width='2'/%3E%3Ctext x='16' y='20.5' font-size='10' font-family='monospace' font-weight='700' text-anchor='middle' fill='%23e6f1ff'%3ERJ%3C/text%3E%3C/svg%3E">
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "WebPage", "@id": "https://rjchain.pw/quantum-checker#webpage", "url": "https://rjchain.pw/quantum-checker", "name": "Bitcoin Quantum Risk Checker – Is Your Wallet Exposed?", "description": "Free Bitcoin quantum risk checker for one address or a whole wallet (xpub, scanned in your browser): see which coins have an exposed public key and what to do.", "inLanguage": "en", "dateModified": "2026-12-05", "publisher": {"@type": "Organization", "name": "RJ Chain", "url": "https://rjchain.pw/"}}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Can quantum computers steal Bitcoin today?", "acceptedAnswer": {"@type": "Answer", "text": "No. No existing quantum computer can break Bitcoin's elliptic-curve signatures. The risk is about the future: estimates range from the early 2030s to several decades."}}, {"@type": "Question", "name": "Which Bitcoin addresses are at risk from quantum computers?", "acceptedAnswer": {"@type": "Answer", "text": "Addresses whose public key is already on the blockchain: Taproot (bc1p) addresses, any address you already spent from that still holds coins, and the early P2PK outputs from 2009–2010 (well over 1 million BTC)."}}, {"@type": "Question", "name": "Is my bc1q address quantum-safe?", "acceptedAnswer": {"@type": "Answer", "text": "A bc1q address you have never spent from only shows a hash of the public key, which quantum computers cannot reverse in a useful way. After the first spend the key is public, so move any remaining coins to a new address."}}, {"@type": "Question", "name": "Is it safe to enter my address here?", "acceptedAnswer": {"@type": "Answer", "text": "Yes – an address is public information. The check reads the public history via the mempool.space API and we do not store it. Never enter a private key or seed phrase on any website."}}, {"@type": "Question", "name": "What is Bitcoin doing about quantum computers?", "acceptedAnswer": {"@type": "Answer", "text": "Developers are designing quantum-safe signature types (for example BIP-360) that could be added with a soft fork. How and when coins must move is still being debated."}}]}, {"@type": "WebApplication", "name": "Bitcoin Quantum Risk Checker", "url": "https://rjchain.pw/quantum-checker", "applicationCategory": "SecurityApplication", "operatingSystem": "Any", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}]}</script>
+<style>
+:root{--bg:#03050a;--panel:rgba(8,14,26,.66);--line:rgba(255,255,255,.08);--edge:rgba(0,240,255,.18);
+--cyan:#00f0ff;--emerald:#00ffa3;--violet:#a855f7;--amber:#ffb703;--crimson:#ff2a5f;--text:#e6f1ff;--dim:#9fb0c4;--muted:#7a8fa6;--link:#67e8f9;
+--mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;--sans:"Space Grotesk","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:16px/1.6 var(--sans);min-height:100vh;
+background-image:radial-gradient(1200px 700px at 50% -10%,#0a1428 0%,rgba(3,5,10,0) 70%),radial-gradient(900px 500px at 100% 40%,rgba(168,85,247,.07),transparent 70%);background-attachment:fixed}
+a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
+.top{position:sticky;top:0;z-index:20;padding:14px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:rgba(3,5,10,.82);border-bottom:1px solid var(--edge)}
+.brand{display:flex;align-items:center;gap:12px;color:var(--text)}.brand:hover{text-decoration:none}
+.logo{width:40px;height:40px;flex:none}
+.brand-t{font-size:13px;letter-spacing:.24em;color:var(--cyan);font-weight:700;white-space:nowrap}
+.brand-s{color:var(--muted);font-size:12px;letter-spacing:.04em}
+.nav{display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.nav a{color:var(--dim);font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:9px 14px;border-radius:10px}
+.nav a:hover{color:var(--text);background:rgba(255,255,255,.05);text-decoration:none}
+.nav a.on{color:#03050a;background:var(--cyan);box-shadow:0 0 20px rgba(0,240,255,.4)}
+.wrap{max-width:900px;margin:0 auto;padding:28px 16px 56px}
+.kicker{font:700 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--emerald)}
+h1{font-size:clamp(1.8rem,5vw,2.6rem);line-height:1.15;margin:.3em 0 .35em;letter-spacing:-.01em}
+.lead{font-size:1.08rem;color:var(--dim);max-width:65ch}
+.updated{color:var(--muted);font-size:.85rem;margin-top:6px}
+.doc,.signup,.warn,.card{background:var(--panel);border:1px solid var(--edge);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+.doc{padding:24px clamp(16px,4vw,32px)}
+.doc h2{font-size:13px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--cyan);margin:26px 0 10px}.doc h2:first-child,.doc .modes+div h2{margin-top:0}
+.doc p,.doc li{color:var(--dim);margin:8px 0}.doc ul,.doc ol{padding-left:1.3em}
+.doc b{color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-top:26px}
+.card{padding:18px}.card p{color:var(--dim);font-size:.9rem;margin-top:4px}
+.big{font:700 1.7rem var(--mono);color:var(--cyan);display:block}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.9rem}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--text);font-weight:600}td{color:var(--dim)}
+.tablewrap{overflow-x:auto}
+code{font:.88em var(--mono);background:rgba(0,0,0,.4);border:1px solid var(--line);padding:1px 6px;border-radius:6px;color:var(--text)}
+input,select{width:100%;min-width:0;background:rgba(0,0,0,.35);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:13px 14px;font:16px var(--mono)}
+select{font-family:var(--sans)}
+input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px rgba(0,240,255,.15)}
+button,.btn{background:linear-gradient(135deg,var(--cyan),#00c4d6);color:#021016;border:0;border-radius:12px;padding:12px 20px;font:700 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;white-space:nowrap;box-shadow:0 4px 18px rgba(0,240,255,.25)}
+button:disabled{opacity:.55;cursor:wait}.btn:hover{text-decoration:none}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row input{flex:1 1 260px}.row select{flex:1 1 260px}.row button{flex:0 0 auto}
+.modes{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.mode{background:rgba(255,255,255,.04);color:var(--dim);border:1px solid var(--line);box-shadow:none}.mode.active{background:var(--cyan);color:#03050a;box-shadow:0 0 20px rgba(0,240,255,.35)}
+.verdict{margin-top:18px;border-radius:14px;padding:18px 20px;border:1px solid var(--line);display:none}
+.verdict h3{margin:0 0 6px;font-size:1.1rem}.verdict p{color:var(--text)}
+.v-high{border-color:rgba(255,42,95,.5);background:rgba(255,42,95,.08)}.v-high h3{color:#ff7a9a}
+.v-mid{border-color:rgba(255,183,3,.45);background:rgba(255,183,3,.07)}.v-mid h3{color:var(--amber)}
+.v-low{border-color:rgba(0,255,163,.4);background:rgba(0,255,163,.06)}.v-low h3{color:var(--emerald)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:12px}
+.facts div{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:10px;padding:10px}
+.facts span{display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}.facts b{font-family:var(--mono);word-break:break-all}
+details{margin:10px 0;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+summary{cursor:pointer;color:var(--text);font-weight:600}
+.signup{margin-top:26px;text-align:center;padding:26px}.signup p{color:var(--dim);margin:8px 0 18px}.signup h2{font-size:1.2rem;color:var(--text)}
+.warn{margin-top:22px;padding:16px 20px;border-color:rgba(255,183,3,.35);color:#ffd166;font-size:.9rem}
+footer{border-top:1px solid var(--edge);padding:26px 16px;color:var(--muted);font-size:.85rem;text-align:center}
+footer a{color:var(--dim);margin:0 9px}
+@media(max-width:620px){.top{padding:12px 14px}.nav a{padding:8px 10px;font-size:12px}.brand-s{display:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/#/" aria-label="RJ Chain – home"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f0ff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs><path d="M20 3 35 11.5v17L20 37 5 28.5v-17z" fill="rgba(0,240,255,.08)" stroke="url(#lg)" stroke-width="2"/><path d="M20 10 28 14.5v9L20 28l-8-4.5v-9z" fill="none" stroke="#00f0ff" stroke-opacity=".45"/><text x="20" y="24" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle" fill="#e6f1ff">RJ</text></svg>
+    <div><div class="brand-t">◈ RJ CHAIN</div><div class="brand-s">Own Layer 1 · post-quantum signatures (ML-DSA)</div></div></a>
+  <nav class="nav"><a href="/#/">Explorer</a><a href="/#/wallet">Wallet</a><a href="/#/about">About</a><a href="/whitepaper">White Paper</a><a href="/quantum-checker" class="on">Quantum Checker</a><a href="/quantum-report">PQ Report</a></nav>
+</header>
+<main class="wrap">
+  <span class="kicker">Free tool · by RJ Chain</span>
+  <h1>Bitcoin Quantum Risk Checker</h1>
+  <p class="lead">Would a future quantum computer be able to take your Bitcoin? Check one address or your whole wallet (xpub) in seconds – no login, no private keys, your xpub never leaves the browser.</p>
+  <p class="updated">Updated: 5 December 2026</p>
+
+<div class="doc" style="margin-top:28px">
+<div class="modes" role="tablist">
+  <button type="button" class="mode active" id="m-addr" role="tab" aria-selected="true">Single address</button>
+  <button type="button" class="mode" id="m-wallet" role="tab" aria-selected="false">Whole wallet (xpub)</button>
+</div>
+
+<div id="p-addr">
+<h2>Check a Bitcoin address</h2>
+<p>Paste any Bitcoin address. We check whether its <b>public key is already visible</b> on the blockchain – that is what a future quantum computer would need to calculate the private key.</p>
+<form id="qform" onsubmit="return false">
+<div class="row"><input id="addr" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="bc1q… / bc1p… / 1… / 3…" aria-label="Bitcoin address"><button id="go" type="submit">Check</button></div>
+</form>
+<p class="updated" style="margin-top:8px">The address is sent from your browser to the public mempool.space API to read its history. We do not store it. Never enter a private key or seed phrase anywhere.</p>
+<div id="verdict" class="verdict" aria-live="polite"></div>
+</div>
+
+<div id="p-wallet" style="display:none">
+<h2>Check your whole wallet</h2>
+<p>Paste the <b>extended public key</b> (xpub, ypub or zpub) of a wallet account – in Sparrow, Electrum, BlueWallet, Ledger Live or Trezor Suite it is shown under wallet / account details. We find every used address and show which coins have an exposed public key.</p>
+<form id="wform" onsubmit="return false">
+<div class="row"><input id="xpub" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="zpub… / ypub… / xpub…" aria-label="Extended public key"></div>
+<div class="row" style="margin-top:10px">
+  <select id="wtype" aria-label="Address type" style="flex:1 1 260px">
+    <option value="p2wpkh">Native SegWit – bc1q… (BIP84)</option>
+    <option value="p2sh-p2wpkh">Nested SegWit – 3… (BIP49)</option>
+    <option value="p2pkh">Legacy – 1… (BIP44)</option>
+    <option value="p2tr">Taproot – bc1p… (BIP86)</option>
+  </select>
+  <button id="wgo" type="submit">Scan wallet</button>
+</div>
+</form>
+<p class="updated" style="margin-top:8px"><b>Your xpub never leaves this browser.</b> The addresses are calculated on your device; only single addresses are looked up on the public mempool.space API (scan up to 400 addresses, gap limit 20). An xpub cannot spend coins, but it reveals all your addresses – share it only with tools you trust. <b>Never paste an xprv or seed phrase.</b></p>
+<div id="wprog" class="updated" aria-live="polite"></div>
+<div id="wresult" class="verdict" aria-live="polite"></div>
+</div>
+</div>
+
+<div class="doc" style="margin-top:28px">
+<h2>How the risk is rated</h2>
+<div class="tablewrap"><table>
+<tr><th>Address type</th><th>Starts with</th><th>Public key visible?</th></tr>
+<tr><td>Native SegWit (P2WPKH)</td><td><code>bc1q</code> (42 characters)</td><td>Only after you spend from it once</td></tr>
+<tr><td>Legacy (P2PKH)</td><td><code>1</code></td><td>Only after you spend from it once</td></tr>
+<tr><td>Script / multisig (P2SH, P2WSH)</td><td><code>3</code>, <code>bc1q</code> (62 characters)</td><td>The keys in the script become visible after the first spend</td></tr>
+<tr><td>Taproot (P2TR)</td><td><code>bc1p</code></td><td><b>Always</b> – the key is part of the address</td></tr>
+<tr><td>Early pay-to-public-key (P2PK)</td><td>no address (coins mined ~2009–2010)</td><td><b>Always</b> – well over 1 million BTC, incl. Satoshi's coins</td></tr>
+</table></div>
+<h2>What you can do today</h2>
+<ul>
+<li><b>Never reuse an address.</b> Modern wallets create a new receive and change address for every payment.</li>
+<li>If an address you already spent from still holds coins, send them to a <b>fresh, never-used</b> <code>bc1q</code> address of your own wallet.</li>
+<li>For long-term storage avoid Taproot (<code>bc1p</code>) until quantum-safe address types exist.</li>
+<li>Do not panic: today no quantum computer can break Bitcoin keys. Estimates range from the early 2030s to several decades. Bitcoin developers are working on quantum-safe signatures (for example BIP-360).</li>
+</ul>
+</div>
+<script src="/btc-derive.js" defer></script>
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i);};
+  var BTC=function(s){return (s/1e8).toLocaleString('en-US',{maximumFractionDigits:8})+' BTC';};
+  var API='https://mempool.space/api/address/';
+  function typeOf(a){
+    if(/^bc1p[ac-hj-np-z02-9]{58}$/.test(a))return['taproot','Taproot (P2TR)'];
+    if(/^bc1q[ac-hj-np-z02-9]{38}$/.test(a))return['p2wpkh','Native SegWit (P2WPKH)'];
+    if(/^bc1q[ac-hj-np-z02-9]{58}$/.test(a))return['p2wsh','SegWit script (P2WSH)'];
+    if(/^1[1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a))return['p2pkh','Legacy (P2PKH)'];
+    if(/^3[1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a))return['p2sh','Script (P2SH)'];
+    return null;
+  }
+  function stats(d){var c=d.chain_stats||{},m=d.mempool_stats||{};
+    return {bal:(c.funded_txo_sum||0)-(c.spent_txo_sum||0)+(m.funded_txo_sum||0)-(m.spent_txo_sum||0),
+            spent:(c.spent_txo_count||0)+(m.spent_txo_count||0), txs:(c.tx_count||0)+(m.tx_count||0)};}
+  // level: 'unused' | 'high' | 'empty-exposed' | 'low'
+  function classify(kind,s){
+    if(s.txs===0)return'unused';
+    if(kind==='taproot')return s.bal>0?'high':'empty-exposed';
+    if(s.spent>0)return s.bal>0?'high':'empty-exposed';
+    return'low';
+  }
+  function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+  // retry on rate limits (429) and on network errors – a rate-limited answer often has no CORS header and shows up as 'Failed to fetch'
+  function fetchAddr(a,tries){tries=tries||0;
+    var retry=function(e){if(tries>=6)throw e;return sleep(2000*(tries+1)).then(function(){return fetchAddr(a,tries+1);});};
+    return fetch(API+encodeURIComponent(a)).then(function(r){
+      if(r.status===429||r.status>=500)return retry(new Error('HTTP '+r.status));
+      if(!r.ok)throw new Error('HTTP '+r.status);return r.json();},retry);}
+  function box(el,cls,title,lines,facts){
+    el.className='verdict '+cls;el.style.display='block';el.innerHTML='';
+    var h=document.createElement('h3');h.textContent=title;el.appendChild(h);
+    lines.forEach(function(t){var p=document.createElement('p');p.textContent=t;el.appendChild(p);});
+    if(facts){var g=document.createElement('div');g.className='facts';
+      facts.forEach(function(f){var d=document.createElement('div');var s=document.createElement('span');s.textContent=f[0];var b=document.createElement('b');b.textContent=f[1];d.appendChild(s);d.appendChild(b);g.appendChild(d);});
+      el.appendChild(g);}
+    return el;
+  }
+  // ---------- mode switch ----------
+  function mode(w){$('p-addr').style.display=w?'none':'';$('p-wallet').style.display=w?'':'none';
+    $('m-addr').classList.toggle('active',!w);$('m-wallet').classList.toggle('active',w);
+    $('m-addr').setAttribute('aria-selected',String(!w));$('m-wallet').setAttribute('aria-selected',String(w));}
+  $('m-addr').addEventListener('click',function(){mode(false);});
+  $('m-wallet').addEventListener('click',function(){mode(true);});
+  // ---------- single address ----------
+  function check(){
+    var raw=$('addr').value.trim(), a=/^bc1/i.test(raw)?raw.toLowerCase():raw, t=typeOf(a), V=$('verdict');
+    if(!t){box(V,'v-mid','Not a valid Bitcoin mainnet address',['Please check the address. Supported: 1…, 3…, bc1q…, bc1p…']);return;}
+    $('go').disabled=true;box(V,'v-low','Checking…',['Reading the address history from mempool.space…']);
+    fetchAddr(a).then(function(d){
+      var s=stats(d), k=t[0], lv=classify(k,s);
+      var facts=[['Type',t[1]],['Balance',BTC(s.bal)],['Transactions',String(s.txs)],['Spent from before',s.spent>0?'yes ('+s.spent+'×)':'no']];
+      var kind=(k==='p2sh'||k==='p2wsh')?'the keys in its script':'its public key';
+      if(lv==='unused')box(V,'v-low','Unused address – public key hidden',['This address has never been used. Its public key is not on the blockchain.'],facts);
+      else if(k==='taproot'&&lv==='high')box(V,'v-high','HIGH quantum exposure',['Taproot addresses contain the public key itself, so the key is visible even if you never spent from it.','Coins here could be taken by a large quantum computer in the future. For long-term storage consider moving them to a fresh bc1q address.'],facts);
+      else if(k==='taproot')box(V,'v-mid','Key visible, but the address is empty',['Taproot shows the public key by design. Nothing is at risk while the balance is zero – do not send new coins here for long-term storage.'],facts);
+      else if(lv==='high')box(V,'v-high','HIGH quantum exposure (address reuse)',['Coins were already spent from this address, so '+kind+' is public. It still holds '+BTC(s.bal)+'.','Move the remaining coins to a fresh, never-used address of your wallet and do not reuse it.'],facts);
+      else if(lv==='empty-exposed')box(V,'v-mid','Key visible, but the address is empty',['You already spent from this address, so '+kind+' is public. Nothing is at risk while it stays empty – never receive to it again.'],facts);
+      else box(V,'v-low','LOW exposure – public key still hidden',['Only a hash of '+kind+' is on the blockchain. It becomes visible the moment you spend – then send any change to a new address.','Note: coins mined in 2009–2010 to a raw public key (P2PK) are always exposed and cannot be detected from the address alone.'],facts);
+    }).catch(function(e){box(V,'v-mid','Could not load the address',['The blockchain API did not answer ('+e.message+'). Please try again in a minute.']);})
+      .finally(function(){$('go').disabled=false;});
+  }
+  $('qform').addEventListener('submit',check);
+  // ---------- whole wallet ----------
+  $('xpub').addEventListener('input',function(){
+    var v=$('xpub').value.trim();if(!v||!window.RJBtc)return;
+    try{var i=RJBtc.inspect(v);if(i.kind!=='xpub')$('wtype').value=i.suggested;$('wprog').textContent='Detected '+i.kind+'.';}catch(e){$('wprog').textContent=e.message;}
+  });
+  var MAX=400, GAP=20, CONC=2;
+  function scan(){
+    var R=$('wresult'), P=$('wprog'), ext=$('xpub').value.trim(), type=$('wtype').value;
+    if(!window.RJBtc){box(R,'v-mid','Still loading',['Please wait a second and try again.']);return;}
+    try{RJBtc.inspect(ext);}catch(e){box(R,'v-mid','Key not accepted',[e.message]);return;}
+    var kind=type==='p2tr'?'taproot':type==='p2wpkh'?'p2wpkh':type==='p2pkh'?'p2pkh':'p2sh';
+    $('wgo').disabled=true;R.style.display='none';
+    var rows=[], looked=0, stop=false;
+    function chainScan(chain){
+      var idx=0, gap=0;
+      function batch(){
+        if(stop||gap>=GAP||looked>=MAX)return Promise.resolve();
+        var n=Math.min(CONC,MAX-looked), list=RJBtc.derive(ext,type,chain,idx,n); idx+=n; looked+=n;
+        P.textContent='Scanning '+(chain?'change':'receive')+' addresses… '+looked+' checked';
+        return Promise.all(list.map(function(x){return fetchAddr(x.address).then(function(d){x.s=stats(d);return x;});}))
+          .then(function(res){res.forEach(function(x){if(x.s.txs>0){gap=0;x.level=classify(kind,x.s);rows.push(x);}else gap++;});return sleep(450).then(batch);});
+      }
+      return batch();
+    }
+    chainScan(0).then(function(){return chainScan(1);}).then(function(){
+      P.textContent='Done – '+looked+' addresses checked'+(looked>=MAX?' (limit reached)':'')+'.';
+      var total=0, exposed=0, hidden=0, nHigh=0;
+      rows.forEach(function(x){total+=x.s.bal;if(x.level==='high'){exposed+=x.s.bal;nHigh++;}else hidden+=x.s.bal;});
+      var nVis=rows.filter(function(x){return x.level==='empty-exposed';}).length;
+      if(rows.length&&total===0){box(R,'v-mid','This wallet is empty',[nVis+' of its '+rows.length+' used addresses already revealed their public key. Nothing is at risk now – just never receive coins to those addresses again.'],[['Used addresses',String(rows.length)],['Total balance',BTC(0)],['Keys visible',String(nVis)]]);}
+      else {
+      var cls=exposed>0?'v-high':rows.length?'v-low':'v-mid';
+      var title=!rows.length?'No used addresses found':exposed>0?(Math.round(exposed/Math.max(total,1)*100)+' % of this wallet has an exposed public key'):'All coins sit behind hidden public keys';
+      var lines=!rows.length?['Check the address type above – a wrong type finds nothing. Some wallets use an xpub for SegWit addresses.']:
+        exposed>0?(type==='p2tr'?['Taproot addresses show the public key by design, so every coin in this wallet is exposed.','For long-term storage consider a new Native SegWit (bc1q) wallet until quantum-safe addresses exist.']:
+          [nHigh+' address(es) were spent from and still hold coins. Send these coins to fresh, never-used addresses of your wallet (most wallets do this automatically if you send the full balance to a new receive address).']):
+        ['None of the funded addresses has revealed its public key. Keep it that way: never reuse addresses.'];
+      box(R,cls,title,lines,[['Used addresses',String(rows.length)],['Total balance',BTC(total)],['Exposed',BTC(exposed)],['Hidden key',BTC(hidden)]]);
+      }
+      if(rows.length){
+        var w=document.createElement('div');w.className='tablewrap';var tb=document.createElement('table');
+        var head=document.createElement('tr');['Path','Address','Balance','Status'].forEach(function(h){var th=document.createElement('th');th.textContent=h;head.appendChild(th);});tb.appendChild(head);
+        var label={'high':'⚠ exposed','empty-exposed':'empty (key visible)','low':'✓ hidden'};
+        rows.forEach(function(x){var tr=document.createElement('tr');
+          [(x.chain?'change/':'receive/')+x.index, x.address, BTC(x.s.bal), label[x.level]].forEach(function(v,i){var td=document.createElement('td');td.textContent=v;if(i===1){td.style.wordBreak='break-all';td.style.fontFamily='ui-monospace,monospace';td.style.fontSize='.8rem';}if(i===3&&x.level==='high')td.style.color='#fca5a5';tr.appendChild(td);});
+          tb.appendChild(tr);});
+        w.appendChild(tb);R.appendChild(w);
+      }
+    }).catch(function(e){P.textContent='';box(R,'v-mid','Scan stopped',['The blockchain API did not answer ('+e.message+'). Please try again in a minute.']);})
+      .finally(function(){$('wgo').disabled=false;});
+  }
+  $('wform').addEventListener('submit',scan);
+  var q=new URLSearchParams(location.search).get('address');if(q){$('addr').value=q;check();}
+})();
+</script>
+
+<div class="doc" style="margin-top:26px"><h2>Frequently asked questions</h2><details><summary>Can quantum computers steal Bitcoin today?</summary><p>No. No existing quantum computer can break Bitcoin's elliptic-curve signatures. The risk is about the future: estimates range from the early 2030s to several decades.</p></details><details><summary>Which Bitcoin addresses are at risk from quantum computers?</summary><p>Addresses whose public key is already on the blockchain: Taproot (bc1p) addresses, any address you already spent from that still holds coins, and the early P2PK outputs from 2009–2010 (well over 1 million BTC).</p></details><details><summary>Is my bc1q address quantum-safe?</summary><p>A bc1q address you have never spent from only shows a hash of the public key, which quantum computers cannot reverse in a useful way. After the first spend the key is public, so move any remaining coins to a new address.</p></details><details><summary>Is it safe to enter my address here?</summary><p>Yes – an address is public information. The check reads the public history via the mempool.space API and we do not store it. Never enter a private key or seed phrase on any website.</p></details><details><summary>What is Bitcoin doing about quantum computers?</summary><p>Developers are designing quantum-safe signature types (for example BIP-360) that could be added with a soft fork. How and when coins must move is still being debated.</p></details></div>
+<div class="signup"><h2>Built quantum-safe from block 0: RJ Chain</h2>
+<p>RJ Chain signs every block, transaction and wallet with ML-DSA (NIST FIPS 204) – no migration needed.</p>
+<a class="btn" href="/quantum-report">Read our measurements</a></div>
+</main>
+<footer>RJ Chain · open source (MIT) · test network – RJC test coins have no value · <a href="/#/">Explorer</a><a href="/whitepaper">White Paper</a><a href="/quantum-checker">Quantum Checker</a><a href="/quantum-report">PQ Report</a></footer>
+</body>
+</html>

@@ -23,6 +23,11 @@ pub const RPC_BODY_LIMIT: usize = 32 * 1024 * 1024;
 const EXPLORER_HTML: &str = include_str!("../../web/explorer.html");
 /// ML-DSA-44 für die Browser-Wallet (@noble/post-quantum, MIT), lokal mitgeliefert
 const PQ_JS: &str = include_str!("../../web/vendor/pq.min.js");
+/// Bitcoin Quantum Risk Checker + post-quantum report (static pages, built by tools/quantum-checker)
+const QUANTUM_CHECKER_HTML: &str = include_str!("../../web/quantum-checker.html");
+const QUANTUM_REPORT_HTML: &str = include_str!("../../web/quantum-report.html");
+/// Bitcoin address derivation from an extended PUBLIC key (@scure/bip32 + btc-signer, MIT), used by the checker
+const BTC_DERIVE_JS: &str = include_str!("../../web/vendor/rj-btc-derive.js");
 
 /// Anfragen-Begrenzung pro IP (Token-Bucket) + Faucet-Sperre pro IP.
 /// Einstellbar per Umgebung:
@@ -175,6 +180,10 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/pq.js", get(pq_js))
         .route("/bin/blocks", get(bin_get_blocks).post(bin_submit_blocks))
         .route("/metrics", get(metrics))
+        .route("/quantum-checker", get(quantum_checker))
+        .route("/quantum-report", get(quantum_report))
+        .route("/btc-derive.js", get(btc_derive_js))
+        .route("/whitepaper", get(|h: HeaderMap| async move { download(h, "RJ-Chain-Whitepaper.pdf".into()).await }))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
@@ -256,6 +265,38 @@ async fn pq_js(headers: HeaderMap) -> Response {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
     ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], PQ_JS).into_response()
+}
+
+/// Static info page. The checker may only talk to the public mempool.space API (address lookups from the browser).
+fn static_page(headers: &HeaderMap, html: &'static str, connect: &str) -> Response {
+    if !host_allowed(headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    let csp = format!("default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src {}; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", connect);
+    let mut resp = Html(html).into_response();
+    let h = resp.headers_mut();
+    if let Ok(v) = header::HeaderValue::from_str(&csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("public, max-age=300"));
+    h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+async fn quantum_checker(headers: HeaderMap) -> Response {
+    static_page(&headers, QUANTUM_CHECKER_HTML, "https://mempool.space")
+}
+
+async fn quantum_report(headers: HeaderMap) -> Response {
+    static_page(&headers, QUANTUM_REPORT_HTML, "'none'")
+}
+
+async fn btc_derive_js(headers: HeaderMap) -> Response {
+    if !host_allowed(&headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], BTC_DERIVE_JS).into_response()
 }
 
 /// Most requests in one JSON-RPC batch (an array of requests)

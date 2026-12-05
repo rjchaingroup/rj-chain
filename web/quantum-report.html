@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Running a Post-Quantum Blockchain: Real Numbers (ML-DSA)</title>
+<meta name="description" content="Real numbers from RJ Chain, signed with ML-DSA (NIST FIPS 204) since block 0: signature size, verification speed, block size – and what it means for Bitcoin.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://rjchain.pw/quantum-report">
+<meta property="og:type" content="article"><meta property="og:url" content="https://rjchain.pw/quantum-report"><meta property="og:title" content="Running a Post-Quantum Blockchain: Real Numbers (ML-DSA)"><meta property="og:description" content="Real numbers from RJ Chain, signed with ML-DSA (NIST FIPS 204) since block 0: signature size, verification speed, block size – and what it means for Bitcoin."><meta property="og:site_name" content="RJ Chain">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#03050a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2303050a'/%3E%3Cpath d='M16 4 27 10v12L16 28 5 22V10z' fill='none' stroke='%2300f0ff' stroke-width='2'/%3E%3Ctext x='16' y='20.5' font-size='10' font-family='monospace' font-weight='700' text-anchor='middle' fill='%23e6f1ff'%3ERJ%3C/text%3E%3C/svg%3E">
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "WebPage", "@id": "https://rjchain.pw/quantum-report#webpage", "url": "https://rjchain.pw/quantum-report", "name": "Running a Post-Quantum Blockchain: Real Numbers (ML-DSA)", "description": "Real numbers from RJ Chain, signed with ML-DSA (NIST FIPS 204) since block 0: signature size, verification speed, block size – and what it means for Bitcoin.", "inLanguage": "en", "dateModified": "2026-12-05", "publisher": {"@type": "Organization", "name": "RJ Chain", "url": "https://rjchain.pw/"}}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "How big is an ML-DSA signature?", "acceptedAnswer": {"@type": "Answer", "text": "ML-DSA-44 (NIST FIPS 204) signatures are 2,420 bytes and public keys 1,312 bytes, compared with 64 and 32–33 bytes for Bitcoin's Schnorr signatures."}}, {"@type": "Question", "name": "Is a post-quantum blockchain slower?", "acceptedAnswer": {"@type": "Answer", "text": "Signing and verifying is slower than with elliptic curves, but verification parallelises well. In our test a desktop CPU verified about 11,800 transfers per second. The real cost is block size and bandwidth."}}, {"@type": "Question", "name": "Would Bitcoin need bigger blocks for quantum safety?", "acceptedAnswer": {"@type": "Answer", "text": "With ML-DSA-44 a typical payment would grow from ~141 to ~1,050 virtual bytes, so the same block would hold about 7× fewer transactions unless signatures get smaller or rules change."}}, {"@type": "Question", "name": "Is RJ Chain live?", "acceptedAnswer": {"@type": "Answer", "text": "RJ Chain runs as a public test network. It is not a mainnet and RJC test coins have no value."}}]}, {"@type": "Article", "headline": "Running a Post-Quantum Blockchain: What We Measured", "datePublished": "2026-12-05", "dateModified": "2026-12-05", "author": {"@type": "Organization", "name": "RJ Chain"}, "mainEntityOfPage": "https://rjchain.pw/quantum-report"}]}</script>
+<style>
+:root{--bg:#03050a;--panel:rgba(8,14,26,.66);--line:rgba(255,255,255,.08);--edge:rgba(0,240,255,.18);
+--cyan:#00f0ff;--emerald:#00ffa3;--violet:#a855f7;--amber:#ffb703;--crimson:#ff2a5f;--text:#e6f1ff;--dim:#9fb0c4;--muted:#7a8fa6;--link:#67e8f9;
+--mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;--sans:"Space Grotesk","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:16px/1.6 var(--sans);min-height:100vh;
+background-image:radial-gradient(1200px 700px at 50% -10%,#0a1428 0%,rgba(3,5,10,0) 70%),radial-gradient(900px 500px at 100% 40%,rgba(168,85,247,.07),transparent 70%);background-attachment:fixed}
+a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:6px}
+.top{position:sticky;top:0;z-index:20;padding:14px 22px;display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:rgba(3,5,10,.82);border-bottom:1px solid var(--edge)}
+.brand{display:flex;align-items:center;gap:12px;color:var(--text)}.brand:hover{text-decoration:none}
+.logo{width:40px;height:40px;flex:none}
+.brand-t{font-size:13px;letter-spacing:.24em;color:var(--cyan);font-weight:700;white-space:nowrap}
+.brand-s{color:var(--muted);font-size:12px;letter-spacing:.04em}
+.nav{display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:14px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.nav a{color:var(--dim);font:600 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;padding:9px 14px;border-radius:10px}
+.nav a:hover{color:var(--text);background:rgba(255,255,255,.05);text-decoration:none}
+.nav a.on{color:#03050a;background:var(--cyan);box-shadow:0 0 20px rgba(0,240,255,.4)}
+.wrap{max-width:900px;margin:0 auto;padding:28px 16px 56px}
+.kicker{font:700 12px var(--mono);letter-spacing:.2em;text-transform:uppercase;color:var(--emerald)}
+h1{font-size:clamp(1.8rem,5vw,2.6rem);line-height:1.15;margin:.3em 0 .35em;letter-spacing:-.01em}
+.lead{font-size:1.08rem;color:var(--dim);max-width:65ch}
+.updated{color:var(--muted);font-size:.85rem;margin-top:6px}
+.doc,.signup,.warn,.card{background:var(--panel);border:1px solid var(--edge);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+.doc{padding:24px clamp(16px,4vw,32px)}
+.doc h2{font-size:13px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--cyan);margin:26px 0 10px}.doc h2:first-child,.doc .modes+div h2{margin-top:0}
+.doc p,.doc li{color:var(--dim);margin:8px 0}.doc ul,.doc ol{padding-left:1.3em}
+.doc b{color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-top:26px}
+.card{padding:18px}.card p{color:var(--dim);font-size:.9rem;margin-top:4px}
+.big{font:700 1.7rem var(--mono);color:var(--cyan);display:block}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.9rem}
+th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--text);font-weight:600}td{color:var(--dim)}
+.tablewrap{overflow-x:auto}
+code{font:.88em var(--mono);background:rgba(0,0,0,.4);border:1px solid var(--line);padding:1px 6px;border-radius:6px;color:var(--text)}
+input,select{width:100%;min-width:0;background:rgba(0,0,0,.35);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:13px 14px;font:16px var(--mono)}
+select{font-family:var(--sans)}
+input:focus,select:focus{outline:none;border-color:var(--cyan);box-shadow:0 0 0 3px rgba(0,240,255,.15)}
+button,.btn{background:linear-gradient(135deg,var(--cyan),#00c4d6);color:#021016;border:0;border-radius:12px;padding:12px 20px;font:700 13px var(--sans);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;white-space:nowrap;box-shadow:0 4px 18px rgba(0,240,255,.25)}
+button:disabled{opacity:.55;cursor:wait}.btn:hover{text-decoration:none}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row input{flex:1 1 260px}.row select{flex:1 1 260px}.row button{flex:0 0 auto}
+.modes{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.mode{background:rgba(255,255,255,.04);color:var(--dim);border:1px solid var(--line);box-shadow:none}.mode.active{background:var(--cyan);color:#03050a;box-shadow:0 0 20px rgba(0,240,255,.35)}
+.verdict{margin-top:18px;border-radius:14px;padding:18px 20px;border:1px solid var(--line);display:none}
+.verdict h3{margin:0 0 6px;font-size:1.1rem}.verdict p{color:var(--text)}
+.v-high{border-color:rgba(255,42,95,.5);background:rgba(255,42,95,.08)}.v-high h3{color:#ff7a9a}
+.v-mid{border-color:rgba(255,183,3,.45);background:rgba(255,183,3,.07)}.v-mid h3{color:var(--amber)}
+.v-low{border-color:rgba(0,255,163,.4);background:rgba(0,255,163,.06)}.v-low h3{color:var(--emerald)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:12px}
+.facts div{background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:10px;padding:10px}
+.facts span{display:block;font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}.facts b{font-family:var(--mono);word-break:break-all}
+details{margin:10px 0;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+summary{cursor:pointer;color:var(--text);font-weight:600}
+.signup{margin-top:26px;text-align:center;padding:26px}.signup p{color:var(--dim);margin:8px 0 18px}.signup h2{font-size:1.2rem;color:var(--text)}
+.warn{margin-top:22px;padding:16px 20px;border-color:rgba(255,183,3,.35);color:#ffd166;font-size:.9rem}
+footer{border-top:1px solid var(--edge);padding:26px 16px;color:var(--muted);font-size:.85rem;text-align:center}
+footer a{color:var(--dim);margin:0 9px}
+@media(max-width:620px){.top{padding:12px 14px}.nav a{padding:8px 10px;font-size:12px}.brand-s{display:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/#/" aria-label="RJ Chain – home"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f0ff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs><path d="M20 3 35 11.5v17L20 37 5 28.5v-17z" fill="rgba(0,240,255,.08)" stroke="url(#lg)" stroke-width="2"/><path d="M20 10 28 14.5v9L20 28l-8-4.5v-9z" fill="none" stroke="#00f0ff" stroke-opacity=".45"/><text x="20" y="24" font-size="10" font-family="monospace" font-weight="700" text-anchor="middle" fill="#e6f1ff">RJ</text></svg>
+    <div><div class="brand-t">◈ RJ CHAIN</div><div class="brand-s">Own Layer 1 · post-quantum signatures (ML-DSA)</div></div></a>
+  <nav class="nav"><a href="/#/">Explorer</a><a href="/#/wallet">Wallet</a><a href="/#/about">About</a><a href="/whitepaper">White Paper</a><a href="/quantum-checker">Quantum Checker</a><a href="/quantum-report" class="on">PQ Report</a></nav>
+</header>
+<main class="wrap">
+  <span class="kicker">Research · RJ Chain</span>
+  <h1>Running a Post-Quantum Blockchain: What We Measured</h1>
+  <p class="lead">RJ Chain has signed every block and transaction with NIST's post-quantum standard ML-DSA since its first block. Here are the sizes, speeds and lessons – useful for the Bitcoin quantum debate.</p>
+  <p class="updated">Updated: 5 December 2026</p>
+
+<div class="grid">
+  <div class="card"><span class="big">2,420 B</span><p>ML-DSA-44 signature (Bitcoin Schnorr: 64 B)</p></div>
+  <div class="card"><span class="big">1,312 B</span><p>public key (Bitcoin: 32–33 B)</p></div>
+  <div class="card"><span class="big">3,857 B</span><p>simple RJ Chain transfer, binary</p></div>
+  <div class="card"><span class="big">~11,800 tx/s</span><p>block verification on one 12-thread desktop CPU</p></div>
+</div>
+<div class="doc" style="margin-top:28px">
+<h2>Why we wrote this</h2>
+<p>Bitcoin, Ethereum and most other chains sign with elliptic curves (ECDSA, Schnorr, Ed25519). A large quantum computer could break them with Shor's algorithm. The proposed fix – post-quantum signatures – is well known, but there is little data from <b>running</b> a chain with them. RJ Chain has used post-quantum signatures from its first block, so we publish our measurements.</p>
+<h2>What RJ Chain uses</h2>
+<div class="tablewrap"><table>
+<tr><th>Part</th><th>RJ Chain</th><th>Quantum-safe?</th></tr>
+<tr><td>Block, transaction, wallet and validator signatures</td><td>ML-DSA-44 (NIST FIPS 204), hedged signing</td><td>Yes (NIST security category 2)</td></tr>
+<tr><td>Hashes (blocks, IDs, RANDAO)</td><td>SHA-512</td><td>Yes – Grover's algorithm leaves ~256-bit security</td></tr>
+<tr><td>Addresses</td><td>Hash of the public key (<code>RJ…</code> + checksum)</td><td>Yes – key hidden until the first spend</td></tr>
+<tr><td>Browser wallet</td><td>ML-DSA in JavaScript (noble-post-quantum)</td><td>Yes</td></tr>
+<tr><td>Bridge to TRON</td><td>TRON-side contract verifies ECDSA (<code>ecrecover</code>)</td><td>No – limited by TRON; protected by caps and a guardian</td></tr>
+</table></div>
+
+<h2>Measured: signatures</h2>
+<p>Pure-Rust implementation (RustCrypto <code>ml-dsa</code>), one core of an Intel Core i5-10400 desktop under normal background load:</p>
+<div class="tablewrap"><table>
+<tr><th>Operation</th><th>Per second, 1 core</th></tr>
+<tr><td>Sign (ML-DSA-44)</td><td>521 – 639</td></tr>
+<tr><td>Verify (ML-DSA-44)</td><td>2,475 – 3,345</td></tr>
+</table></div>
+<p>Verification is the number that matters for a node. It is slower than elliptic curves but parallelises well: we verify all signatures of a block on all cores before applying it.</p>
+
+<h2>Measured: blocks</h2>
+<div class="tablewrap"><table>
+<tr><th>Transfers per block</th><th>Block size</th><th>Verify + apply</th><th>Throughput</th></tr>
+<tr><td>100</td><td>0.78 MB</td><td>17.9 ms</td><td>~5,600 tx/s</td></tr>
+<tr><td>500</td><td>3.87 MB</td><td>51.7 ms</td><td>~9,700 tx/s</td></tr>
+<tr><td>2,000</td><td>15.45 MB</td><td>169.3 ms</td><td>~11,800 tx/s</td></tr>
+</table></div>
+<p>CPU is not the bottleneck – <b>size is</b>. 2,000 transfers make a 15 MB block. On a three-validator test network with 5-second blocks we reached ~390 tx/s, and ~670 tx/s with 1-second blocks, after switching block storage and sync from JSON to a binary format and bundling transaction gossip.</p>
+
+<h2>What this means for Bitcoin</h2>
+<div class="tablewrap"><table>
+<tr><th></th><th>Bitcoin today (P2WPKH)</th><th>Same transfer with ML-DSA-44 (estimate)</th></tr>
+<tr><td>Signature + public key</td><td>~105 B</td><td>3,732 B</td></tr>
+<tr><td>Typical 1-input, 2-output transaction</td><td>~141 vB</td><td>~1,050 vB (witness discount applied)</td></tr>
+<tr><td>Transactions per 1 MvB block</td><td>~7,000</td><td>~950</td></tr>
+</table></div>
+<p>So a straight switch would cut Bitcoin's capacity by roughly 7× and raise fees per payment accordingly. That is why Bitcoin developers look at smaller schemes, at optional quantum-safe outputs (BIP-360) and at long migration periods. Hash-based signatures (SLH-DSA, ~7.9 KB) are even larger; Falcon (~0.7 KB) is smaller but harder to implement safely.</p>
+
+<h2>Lessons from running a post-quantum chain</h2>
+<ol>
+<li><b>Charge fees per byte.</b> A post-quantum signature is ~40× larger, so a flat fee lets spam fill blocks. RJ Chain charges a minimum fee plus a rate per byte.</li>
+<li><b>Use binary formats everywhere.</b> JSON doubles the size (7.7 KB vs 3.9 KB per transfer). Binary block storage and sync removed our biggest slowdown.</li>
+<li><b>Verify in parallel, before taking locks.</b> Signature checks are independent – spreading them over all cores turned ~3,000 checks/s into ~11,800 tx/s.</li>
+<li><b>Keep the public key out of the address.</b> Like Bitcoin's P2WPKH, an <code>RJ…</code> address is a hash. Even a future break of ML-DSA would only expose keys that have already signed.</li>
+<li><b>Store a 32-byte seed, not the expanded key.</b> FIPS 204 allows deriving the full 2,560-byte secret from a 32-byte seed – backups stay as short as today's wallets.</li>
+</ol>
+
+<h2>Limits of this report</h2>
+<p>RJ Chain is a <b>test network</b> (three validators, little real traffic). Throughput numbers come from local benchmark networks, not from mainnet load. Bitcoin numbers are rounded estimates for comparison. The full code is open source (MIT) and the benchmark can be repeated with <code>cargo run --release --example bench -- micro</code>.</p>
+</div>
+<div class="warn"><strong>Note:</strong> RJ Chain and RJC are in test phase. Nothing on this page is an offer to buy tokens or financial advice.</div>
+
+<div class="doc" style="margin-top:26px"><h2>Frequently asked questions</h2><details><summary>How big is an ML-DSA signature?</summary><p>ML-DSA-44 (NIST FIPS 204) signatures are 2,420 bytes and public keys 1,312 bytes, compared with 64 and 32–33 bytes for Bitcoin's Schnorr signatures.</p></details><details><summary>Is a post-quantum blockchain slower?</summary><p>Signing and verifying is slower than with elliptic curves, but verification parallelises well. In our test a desktop CPU verified about 11,800 transfers per second. The real cost is block size and bandwidth.</p></details><details><summary>Would Bitcoin need bigger blocks for quantum safety?</summary><p>With ML-DSA-44 a typical payment would grow from ~141 to ~1,050 virtual bytes, so the same block would hold about 7× fewer transactions unless signatures get smaller or rules change.</p></details><details><summary>Is RJ Chain live?</summary><p>RJ Chain runs as a public test network. It is not a mainnet and RJC test coins have no value.</p></details></div>
+<div class="signup"><h2>Is your Bitcoin wallet exposed?</h2>
+<p>Check one address or a whole wallet (xpub) – the scan runs in your browser.</p>
+<a class="btn" href="/quantum-checker">Open the Quantum Checker</a></div>
+</main>
+<footer>RJ Chain · open source (MIT) · test network – RJC test coins have no value · <a href="/#/">Explorer</a><a href="/whitepaper">White Paper</a><a href="/quantum-checker">Quantum Checker</a><a href="/quantum-report">PQ Report</a></footer>
+</body>
+</html>
