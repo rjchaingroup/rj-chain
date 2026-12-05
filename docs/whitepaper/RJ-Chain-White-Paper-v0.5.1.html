@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RJ Chain White Paper</title>
+<meta name="author" content="RJ Chain Team">
+<meta name="description" content="RJ Chain: a post-quantum proof-of-stake layer-1 blockchain with a hard cap of 1,000,000,000 RJC.">
+<style>
+@page{size:A4;margin:22mm 20mm 20mm 20mm}
+:root{--ink:#1c1c1a;--dim:#5d5d58;--line:#d6d4cf;--soft:#f3f2ef;--accent:#0b6e8a;--live:#1f7a3a;--live-bg:#e5f4e4;--t3:#1a5fb4;--t3-bg:#e7f1fb;--plan:#8a5a00;--plan-bg:#f9eeda}
+body{font-family:"Noto Sans","DejaVu Sans",sans-serif;font-size:10.2pt;line-height:1.55;color:var(--ink);margin:0}
+h1,h2,h3{font-family:"Noto Serif",serif;font-weight:700;color:#111;break-after:avoid}
+h2{font-size:15.5pt;margin:22pt 0 6pt;padding-top:2pt}
+h3{font-family:"Noto Sans",sans-serif;font-size:11pt;margin:14pt 0 4pt}
+p{margin:0 0 7pt}
+ul,ol{margin:0 0 8pt;padding-left:17pt} li{margin:0 0 3pt}
+table.keep{break-inside:avoid}
+thead{display:table-header-group}
+table{border-collapse:collapse;width:100%;margin:6pt 0 11pt;font-size:9pt;line-height:1.4}
+tr{break-inside:avoid}
+th,td{border:1px solid var(--line);padding:4pt 6pt;text-align:left;vertical-align:top}
+th{background:var(--soft);font-weight:700}
+td.n,th.n{text-align:right;white-space:nowrap}
+code{font-family:"DejaVu Sans Mono",monospace;font-size:8.6pt;background:var(--soft);padding:0 2pt;border-radius:2pt}
+a{color:var(--accent);text-decoration:none}
+.tag{display:inline-block;font-size:7.4pt;font-weight:700;letter-spacing:.03em;padding:0 4pt;border-radius:3pt;white-space:nowrap;vertical-align:1pt}
+.live{color:var(--live);background:var(--live-bg)} .t3{color:var(--t3);background:var(--t3-bg)} .plan{color:var(--plan);background:var(--plan-bg)}
+.cover{height:240mm;display:flex;flex-direction:column;justify-content:space-between;break-after:page}
+.cover h1{font-size:34pt;margin:40mm 0 6pt;line-height:1.1}
+.cover .sub{font-size:13pt;color:var(--dim);max-width:140mm}
+.cover .meta{font-size:9.5pt;color:var(--dim);border-top:1px solid var(--line);padding-top:8pt}
+.cover .bar{width:46mm;height:3pt;background:var(--accent);margin-top:10mm}
+.box{border:1px solid var(--line);background:#fafaf8;border-radius:4pt;padding:8pt 10pt;margin:8pt 0 11pt;break-inside:avoid}
+.box p:last-child{margin:0}
+.toc{columns:2;column-gap:12mm;font-size:9.6pt;margin:0;padding-left:0;list-style:none}
+.toc li{margin:0 0 2pt}
+.chart{break-inside:avoid;margin:6pt 0 4pt}
+.row{display:flex;align-items:center;gap:6pt;margin:0 0 4pt;font-size:8.8pt}
+.row .l{width:42mm;text-align:right;color:var(--ink)}
+.row .b{height:9pt;background:#c9c7c1;border-radius:2pt}
+.row .b.hi{background:var(--accent)}
+.row .v{white-space:nowrap;color:var(--dim)} .row .v b{color:var(--ink)}
+.cap{font-size:8.4pt;color:var(--dim);margin:2pt 0 11pt}
+.gates{break-inside:avoid}
+.phase{border:1px solid var(--line);border-radius:4pt;padding:6pt 9pt;margin:0}
+.phase.done{border-color:#7cbf8a;background:var(--live-bg)} .phase.next{border-color:#7aa7dc;background:var(--t3-bg)}
+.phase b{font-size:9.6pt} .phase div{font-size:8.8pt;color:#333}
+.gate{font-size:8.4pt;color:var(--dim);margin:0 0 0 14pt;padding:3pt 0 3pt 10pt;border-left:2px solid #bbb}
+.small{font-size:8.6pt;color:var(--dim)}
+.refs li{font-size:8.8pt}
+dl.gl{font-size:9pt;margin:0} dl.gl dt{font-weight:700;float:left;clear:left;width:34mm} dl.gl dd{margin:0 0 3pt 36mm}
+.end{margin-top:18pt;border-top:1px solid var(--line);padding-top:8pt;font-style:italic;color:var(--dim);break-inside:avoid}
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div>
+    <div class="bar"></div>
+    <h1>RJ Chain<br>White Paper</h1>
+    <p class="sub">A post-quantum proof-of-stake layer-1 blockchain with native tokens, DEX, multisig and atomic swaps, and a hard cap of 1,000,000,000 RJC.</p>
+  </div>
+  <div class="meta">Version 0.5.1 · 5 December 2026 · RJ Chain Team<br>Draft for public review. Values marked <span class="tag plan">PLANNED</span> or <span class="tag plan">PROPOSAL</span> are not final and may change before mainnet.<br>https://rjchain.pw</div>
+</section>
+
+<h2 style="margin-top:0">Contents</h2>
+<ol class="toc">
+<li>Abstract</li><li>1. Introduction and problem</li><li>2. Solution overview</li><li>3. Implementation status</li>
+<li>4. Technical design</li><li>5. Security model</li><li>6. Performance, scalability and energy</li>
+<li>7. Decentralisation and infrastructure</li><li>8. Privacy</li><li>9. Interoperability</li>
+<li>10. Tokenomics</li><li>11. Governance and upgrades</li><li>12. Roadmap and gates</li>
+<li>13. Use cases</li><li>14. Related work</li><li>15. Quantum migration and crypto agility</li>
+<li>16. Team and contacts</li><li>17. Legal and regulatory</li><li>18. Risks and limitations</li>
+<li>19. Conclusion</li><li>References · Glossary · Document history</li>
+</ol>
+
+<div class="box">
+<p><b>How to read this paper.</b> Every feature carries a status label: <span class="tag live">LIVE</span> runs today on the public test network rj-testnet-2; <span class="tag t3">TESTNET 3</span> is implemented and tested in the code base but not yet launched; <span class="tag plan">PLANNED</span> or <span class="tag plan">PROPOSAL</span> is design work that is not implemented and may change. Benchmarks are local measurements, not mainnet guarantees.</p>
+</div>
+
+<h2>Abstract</h2>
+<p>RJ Chain is a layer-1 blockchain in which every signature (transactions, blocks and finality votes) uses ML-DSA, the post-quantum signature standard NIST FIPS 204, from block 0. Its native coin RJC has a protocol-enforced hard cap of 1,000,000,000 RJC (1 RJC = 10<sup>8</sup> base units). Consensus combines stake-weighted block production with Casper-FFG-style finality: a checkpoint is final once validators holding more than two thirds of the stake have voted for it, and final blocks are never reverted.</p>
+<p>Instead of general smart contracts, RJ Chain implements a small set of fixed, checked transaction types: tokens, a constant-product DEX, multisig wallets, hash time-locked contracts (HTLC) for atomic swaps, transfer memos and signed data records. This keeps the protocol small enough to audit and removes the largest class of exploits in crypto, arbitrary contract code.</p>
+<p>A public test network has been running since November 2026. On three local validators the node processed up to 672 transactions per second with 1-second blocks. This paper describes the design, the current implementation status, the proposed token economics, the security model, the roadmap and the open risks.</p>
+
+<h2>1. Introduction and problem</h2>
+<p>Most value on public blockchains is secured by elliptic-curve signatures (ECDSA, Schnorr, Ed25519). A sufficiently large, error-corrected quantum computer running Shor's algorithm could derive a private key from a public key [3], and every account that has ever sent a transaction has revealed its public key. Three problems follow:</p>
+<ul>
+<li><b>Migration risk.</b> Existing chains must move very large numbers of accounts to new signature schemes. Coins whose owners do not act in time stay exposed.</li>
+<li><b>Long-lived records.</b> Signatures that must remain trustworthy for decades (titles, attestations, archives, long locks) are only as strong as the scheme that produced them.</li>
+<li><b>Complexity.</b> Basic features such as tokens, swaps and multisig wallets usually depend on general smart contracts; a large share of historic losses came from contract and bridge bugs rather than from broken base-layer cryptography.</li>
+</ul>
+<p>Retrofitting post-quantum signatures onto an existing chain is slow and requires broad coordination. A new chain can start with them and never carry a classical signature path.</p>
+
+<h2>2. Solution overview</h2>
+<ol>
+<li><b>Post-quantum by default.</b> Transactions, blocks and finality votes are signed with ML-DSA-44. There is no classical signature path that would later have to be retired.</li>
+<li><b>Proof of stake with BFT finality.</b> Block producers are selected by bonded stake; checkpoints become final with more than 2/3 of the stake. Provable misbehaviour is slashed.</li>
+<li><b>Native features instead of contracts.</b> Tokens, DEX, multisig, HTLC, memos and records are fixed transaction types with explicit rules and limits.</li>
+<li><b>Fixed supply.</b> At most 1,000,000,000 RJC can ever exist. Genesis balances, stakes and all future block rewards together are checked against this cap by every node.</li>
+</ol>
+
+<h2>3. Implementation status</h2>
+<table>
+<thead><tr><th style="width:34%">Component</th><th style="width:16%">Status</th><th>Notes</th></tr></thead>
+<tr><td>ML-DSA-44 signatures for transactions, blocks, votes</td><td><span class="tag live">LIVE</span></td><td>Since testnet 1</td></tr>
+<tr><td>BFT finality (Casper-FFG style)</td><td><span class="tag live">LIVE</span></td><td>Since node v0.5.0</td></tr>
+<tr><td>Tokens, transfers with memo, signed records</td><td><span class="tag live">LIVE</span></td><td>rj-testnet-2</td></tr>
+<tr><td>Explorer and browser wallet</td><td><span class="tag live">LIVE</span></td><td>Served by every node; public instance at rjchain.pw</td></tr>
+<tr><td>Observer nodes, one-line install (Linux, Windows, macOS)</td><td><span class="tag live">LIVE</span></td><td>Node v0.6.0</td></tr>
+<tr><td>HTLC atomic swaps</td><td><span class="tag t3">TESTNET 3</span></td><td>In the node since v0.6.0; disabled on rj-testnet-2, enabled from block 0 on new networks</td></tr>
+<tr><td>Proof of stake, slashing, cold payout address</td><td><span class="tag t3">TESTNET 3</span></td><td>rj-testnet-2 runs proof of authority with three validators</td></tr>
+<tr><td>DEX, multisig wallets, binary sync, trusted checkpoints</td><td><span class="tag t3">TESTNET 3</span></td><td>Implemented and tested, not launched</td></tr>
+<tr><td>Hard cap 1,000,000,000 RJC</td><td><span class="tag t3">TESTNET 3</span></td><td>Enforced at genesis and for every block reward</td></tr>
+<tr><td>Unpredictable producers (RANDAO), delegation, vesting, staking emission, fee per byte with burn</td><td><span class="tag t3">TESTNET 3</span></td><td>Implemented and tested since 28–29 Nov 2026, not launched; sections 4.2, 10.1–10.4</td></tr>
+<tr><td>TRON bridge (wRJC)</td><td><span class="tag plan">PROTOTYPE</span></td><td>Tested on the TRON Nile test network only</td></tr>
+<tr><td>On-chain governance: stake-weighted votes on parameters and upgrade signals</td><td><span class="tag t3">TESTNET 3</span></td><td>See section 11</td></tr>
+<tr><td>Light clients</td><td><span class="tag plan">PLANNED</span></td><td>See sections 7 and 12</td></tr>
+</table>
+
+<h2>4. Technical design</h2>
+<p>RJ Chain is an account-based chain written in Rust. A single binary runs validators and observer nodes.</p>
+
+<h3>4.1 Cryptography and accounts</h3>
+<ul>
+<li><b>Signatures:</b> ML-DSA-44 (FIPS 204 [1]), NIST security category 2. Public keys are 1,312 bytes and signatures 2,420 bytes; the parameter choice is discussed in section 15.</li>
+<li><b>Hashes:</b> SHA-512 (FIPS 180-4 [2]) for blocks, transactions and addresses. SHA-256 is used only for HTLC hash locks, for compatibility with other chains (section 9).</li>
+<li><b>Addresses:</b> <code>RJ</code> followed by 64 hexadecimal characters: the first 32 bytes of the SHA-512 hash of the public key. <span class="tag plan">PLANNED</span> a display checksum (mixed-case encoding in the style of EIP-55 [8]) so that mistyped addresses are rejected by wallets, while the <code>RJ</code> format stays the same.</li>
+<li><b>Units:</b> 1 RJC = 100,000,000 base units (8 decimals).</li>
+<li><b>Replay protection:</b> every transaction carries the chain id and a per-account nonce.</li>
+</ul>
+
+<h3>4.2 Block production</h3>
+<p>Time is divided into slots (5 seconds by default, set in the genesis). In proof of authority each validator takes turns. In proof of stake <span class="tag t3">TESTNET 3</span> the producer of a slot is picked pseudo-randomly with probability proportional to its weight (own bonded stake plus delegated stake); only that validator may sign a block for the slot. The validator set (at most 50 validators, minimum stake 10,000 RJC on testnet 3) is recomputed from bonded stake every 100 blocks (one era) and after slashing.</p>
+<p><b>Unpredictable producers</b> <span class="tag t3">TESTNET 3</span>: a fixed schedule would let attackers target a future producer with denial-of-service attacks. Every validator therefore commits to the end of a SHA-512 hash chain and reveals the next element with each block it produces; everybody checks that it hashes to the previous one. The reveal is unique, so a producer cannot try many values; it can only withhold its block, which changes at most one bit of influence per withheld slot. All reveals are mixed into a running seed, and the producers of an era are drawn from the seed at the end of the previous era, so they are known at most one era in advance. The chain is derived from the validator key, needs no extra secret and is post-quantum safe.</p>
+
+<h3>4.3 Finality</h3>
+<p>Finality follows Casper FFG [5]. An epoch lasts one slot, but at least two seconds. In each epoch every validator signs one vote that links a justified source checkpoint to a target checkpoint. A link backed by more than 2/3 of the stake justifies its target; a justified checkpoint whose direct successor is justified becomes final. In normal operation blocks therefore become final within a few epochs. Votes travel between nodes separately from blocks and do not change the block format.</p>
+<p><b>Fork choice:</b> a node never reverts a final block. Among non-final branches it prefers the branch with the newest justified checkpoint, then the longer branch; at equal height the smaller head hash wins. The hash rule only breaks ties between non-final blocks and cannot override finality. <span class="tag plan">PLANNED</span> Evaluation of a stake-weighted fork choice for non-final blocks.</p>
+
+<h3>4.4 Network</h3>
+<p>Nodes communicate over HTTPS JSON-RPC and use a compact binary format for block sync. New blocks are pushed to all peers immediately; transactions are gossiped in batches of up to 500. New nodes find peers through a published seed list and peer exchange; peers on a different network are banned for 24 hours. A node may be started with a trusted checkpoint (height and hash) and refuses any history that contradicts it.</p>
+<p>Spam protection: a minimum fee per transaction, a one-time fee for creating tokens, pools and multisig wallets, at most 16 pending transactions per sender account (and only as many as the balance covers), and rate limits per IP address on public RPC endpoints. <span class="tag plan">PLANNED</span> Peer scoring and fetching missed blocks on request.</p>
+
+<h3>4.5 Transaction types</h3>
+<table>
+<thead><tr><th style="width:20%">Area</th><th>Transactions and limits</th><th style="width:15%">Status</th></tr></thead>
+<tr><td>Payments</td><td>Transfer; transfer with a public memo (max. 128 bytes)</td><td><span class="tag live">LIVE</span></td></tr>
+<tr><td>Tokens</td><td>Create, transfer, mint, burn, hand over ownership; only the token owner can mint, minting can be disabled permanently</td><td><span class="tag live">LIVE</span></td></tr>
+<tr><td>Records</td><td>Signed data entries (kind + payload up to 16 KB) by writers authorised in the genesis; cannot be changed once in a block</td><td><span class="tag live">LIVE</span></td></tr>
+<tr><td>Atomic swaps</td><td>HTLC lock, claim, refund; SHA-256 hash lock, time lock up to 365 days</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+<tr><td>DEX</td><td>Add and remove liquidity, swap; constant product, 0.3 % pool fee, minimum output and deadline</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+<tr><td>Multisig</td><td>Create wallet (up to 20 owners), propose, approve, cancel; proposals expire after at most 30 days</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+<tr><td>Staking</td><td>Stake, unstake, withdraw after the unbonding period, set a cold payout address</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+<tr><td>Slashing</td><td>Proof of double votes or double blocks, submitted by anyone</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+<tr><td>Delegation</td><td>Delegate, undelegate, withdraw after the unbonding period; validator commission</td><td><span class="tag t3">TESTNET 3</span></td></tr>
+</table>
+
+<h2>5. Security model</h2>
+<h3>5.1 Assumptions</h3>
+<ul>
+<li><b>Safety:</b> no two conflicting checkpoints can be finalised as long as validators controlling less than 1/3 of the stake misbehave. If conflicting checkpoints are ever finalised, at least 1/3 of the stake has provably signed conflicting votes and can be slashed (accountable safety [5]).</li>
+<li><b>Liveness:</b> finality continues while validators with more than 2/3 of the stake are online and honest and the network delivers messages within bounded delay. If more than 1/3 of the stake is offline, blocks continue but finality pauses until enough validators return.</li>
+<li><b>Network:</b> an attacker may delay, drop or reorder messages but cannot forge signatures.</li>
+<li><b>Quantum:</b> the attacker may own a quantum computer capable of breaking elliptic-curve cryptography. ML-DSA and SHA-512 are not known to be broken by quantum algorithms (section 15).</li>
+</ul>
+
+<h3>5.2 Threats and protections</h3>
+<table>
+<thead><tr><th style="width:32%">Threat</th><th>Protection</th></tr></thead>
+<tr><td>Quantum attacks on keys</td><td>ML-DSA-44 signatures for all transactions, blocks and votes</td></tr>
+<tr><td>Double signing of votes or blocks</td><td>Anyone can submit both signatures as proof; the validator loses 50 % of its bonded and unbonding stake, 10 % of the slashed amount goes to the reporter, the rest is burned, and the validator leaves the active set</td></tr>
+<tr><td>Accidental double signing after a crash</td><td>The last signed slot is written to disk before signing</td></tr>
+<tr><td>Stolen validator key</td><td>Withdrawn stake is paid only to a cold payout address, which only the cold wallet can change</td></tr>
+<tr><td>Long-range attacks with old keys</td><td>Final blocks are never reverted; new nodes can start from a trusted checkpoint published with each release; stake stays slashable during unbonding</td></tr>
+<tr><td>Forged blocks</td><td>Producer signature, slot and chain id are checked before any transaction in the block</td></tr>
+<tr><td>Spam</td><td>Fees, limits per sender account, IP rate limits on public endpoints (section 4.4)</td></tr>
+<tr><td>Contract exploits</td><td>No arbitrary contract code; every transaction type has fixed rules</td></tr>
+<tr><td>Front-running on the DEX</td><td>Minimum output and deadline on every swap limit the damage. <span class="tag plan">PLANNED</span> Ordering rules that stop producers from reordering transactions for profit</td></tr>
+<tr><td>Bridge compromise</td><td>Atomic swaps first; bridges only with threshold multisig and an external audit (section 9)</td></tr>
+</table>
+<p>Every state change is checked before anything is written, so a failing transaction leaves no trace. The code has unit, robustness and fuzz tests and a dependency audit in continuous integration. An internal review in November 2026 found no critical issue. <b>An independent external audit is required before mainnet.</b></p>
+
+<h2>6. Performance, scalability and energy</h2>
+<p>The figures below were measured in November 2026 on three validators on one machine. They show the capacity of the node software, not the throughput of a public network with real latency.</p>
+<table class="keep">
+<thead><tr><th>Measurement</th><th>Result</th></tr></thead>
+<tr><td>5-second blocks</td><td>393 transactions per second (limit 2,000 per block)</td></tr>
+<tr><td>1-second blocks</td><td>672 transactions per second</td></tr>
+<tr><td>Transaction intake, batched</td><td>about 4,000 transactions per second</td></tr>
+<tr><td>ML-DSA-44 on one CPU core</td><td>639 signatures, 3,345 verifications per second</td></tr>
+<tr><td>Size of a transfer</td><td>about 3.9 KB in binary form, mostly key and signature</td></tr>
+</table>
+<p>Post-quantum signatures are larger and slower than elliptic-curve ones, so bandwidth per transaction is the main cost of quantum safety: a full block of 2,000 transfers is about 7.8 MB. Signatures are verified in parallel on all cores. <span class="tag plan">PLANNED</span> Before mainnet a byte limit per block will be set from public-network tests, together with research into more compact encodings and signature aggregation. Sharding and layer-2 channels are not planned before mainnet.</p>
+<p><b>Energy:</b> proof of stake needs no mining. A validator runs on an ordinary server, so energy use per transaction is a small fraction of proof-of-work chains [10]. RJ Chain will publish measured node energy figures in testnet reports rather than estimates.</p>
+
+<h2>7. Decentralisation and infrastructure</h2>
+<p>Today the test network runs three validators operated by the project. Decentralisation grows as independent operators join; with four or more independent validators the network tolerates one faulty or malicious validator. The mainnet gates in section 12 require more.</p>
+<ul>
+<li><b>Validators:</b> any account with at least the minimum stake can become a candidate; the largest stakes form the active set (up to 50).</li>
+<li><b>Observer nodes:</b> anyone can run a node that verifies every block without staking (<code>rj-chain join</code>), on Linux, Windows and macOS.</li>
+<li><b>Explorer and wallet:</b> every node serves a block explorer and a browser wallet; keys are generated and used locally and never leave the browser.</li>
+<li><b>Monitoring:</b> <code>rj-watch</code> checks validators, supply, finality and suspicious tokens and raises alerts; nodes expose Prometheus metrics.</li>
+<li><b>Key ceremony:</b> validator keys are generated on each operator's own machine; only public keys are shared to build the genesis.</li>
+<li><b>Hardware</b> <span class="tag plan">PROPOSAL</span>: validators 4 CPU cores, 16 GB RAM, 500 GB SSD, stable 100 Mbit/s; observer nodes 2 cores, 8 GB RAM.</li>
+</ul>
+
+<h2>8. Privacy</h2>
+<p>RJ Chain is transparent like Bitcoin: balances and transfers are public and addresses are pseudonymous. This keeps supply auditing simple. Memos and records are public too and must not contain personal data or secrets.</p>
+<p>Optional privacy features (for example confidential amounts) are a research topic, not a promise. Any such feature must keep post-quantum security, must not weaken supply auditing, and will only ship after an audit and a legal review.</p>
+
+<h2>9. Interoperability</h2>
+<p>RJ Chain connects to other chains in two steps: trustless atomic swaps first, bridges second. Addresses stay in the native <code>RJ</code> format; RJ Chain does not adopt EVM addresses or elliptic-curve signatures because they are not quantum-safe.</p>
+<ul>
+<li><b>Atomic swaps</b> <span class="tag t3">TESTNET 3</span>: HTLCs let RJC be exchanged against BTC, ETH or USDT without an intermediary. The hash lock is SHA-256 because other chains support it [11]. Under Grover's algorithm [4] a 256-bit preimage keeps about 128 bits of security, which is sufficient because the secret is revealed on chain at claim time and each swap uses a new secret. The refund time on the slower chain must be longer than on the faster one, so neither side can claim after its own refund.</li>
+<li><b>Bridges</b> <span class="tag plan">PROTOTYPE</span>: a TRON bridge with a wrapped token (wRJC) and a multisig guardian has been tested on the TRON Nile test network; Ethereum, BNB Chain and Solana are to follow. Bridged assets on RJ Chain are tokens that only a multisig wallet can mint, so no single key can create them.</li>
+<li><b>Bridge parameters</b> <span class="tag plan">PROPOSAL</span>, to be fixed with the audit: 9 independent guardians with 6-of-9 signatures; a waiting period before minting; source-chain confirmations of at least 6 Bitcoin blocks or Ethereum finality; an emergency pause of new mints that never moves user funds.</li>
+</ul>
+
+<h2>10. Tokenomics</h2>
+<p>RJC has a hard cap of 1,000,000,000 coins, enforced by the protocol: genesis balances, genesis stakes and all future block rewards together can never exceed it. New RJC are created only as block rewards, and only up to the cap. Slashed stake beyond the reporter's share and a set part of every transaction fee are burned, so the supply can shrink.</p>
+<p><b>Uses of RJC:</b> transaction fees; staking by validators; the one-time fee for creating tokens, pools and multisig wallets (100 RJC on the test networks); the base asset of every DEX pool; voting weight in governance (section 11).</p>
+
+<h3>10.1 Allocation <span class="tag plan">PROPOSAL</span></h3>
+<div class="chart">
+<div class="row"><div class="l">Staking rewards</div><div class="b hi" style="width:60mm"></div><div class="v"><b>30 %</b> · 300 M · emitted over 10 years</div></div>
+<div class="row"><div class="l">Founder and core developer</div><div class="b" style="width:50mm"></div><div class="v"><b>25 %</b> · 250 M · 1-year cliff, 5-year vesting</div></div>
+<div class="row"><div class="l">Team</div><div class="b" style="width:20mm"></div><div class="v"><b>10 %</b> · 100 M · 1-year cliff, 4-year vesting</div></div>
+<div class="row"><div class="l">Investors</div><div class="b" style="width:20mm"></div><div class="v"><b>10 %</b> · 100 M · 1-year cliff, 3-year vesting</div></div>
+<div class="row"><div class="l">Ecosystem and grants</div><div class="b" style="width:20mm"></div><div class="v"><b>10 %</b> · 100 M · developers, apps, partners</div></div>
+<div class="row"><div class="l">Liquidity and exchanges</div><div class="b" style="width:12mm"></div><div class="v"><b>6 %</b> · 60 M · DEX pools, market making</div></div>
+<div class="row"><div class="l">Community distribution</div><div class="b" style="width:10mm"></div><div class="v"><b>5 %</b> · 50 M · airdrops and rewards</div></div>
+<div class="row"><div class="l">Foundation reserve</div><div class="b" style="width:6mm"></div><div class="v"><b>3 %</b> · 30 M · audits, legal, emergencies</div></div>
+<div class="row"><div class="l">Early validators and faucets</div><div class="b" style="width:2mm"></div><div class="v"><b>1 %</b> · 10 M · bootstrapping the validator set</div></div>
+</div>
+<p class="cap">Proposed split of the 1,000,000,000 RJC hard cap · founder, team and investors together 45 %, all under vesting</p>
+
+<table>
+<thead><tr><th>Class</th><th>Release model <span class="tag plan">PROPOSAL</span></th></tr></thead>
+<tr><td>Staking rewards (300 M)</td><td>Not allocated at genesis; paid per block over 10 years (section 10.2); never allocated to insiders</td></tr>
+<tr><td>Founder and core developer (250 M)</td><td>Nothing in the first 12 months, then linear release over the following 4 years (5 years in total)</td></tr>
+<tr><td>Team (100 M)</td><td>1-year cliff, then linear release over the following 3 years (4 years in total)</td></tr>
+<tr><td>Investors (100 M)</td><td>Only after the legal review in section 17; 1-year cliff, then linear release over the following 2 years (3 years in total); investors and terms are disclosed</td></tr>
+<tr><td>Ecosystem and grants (100 M)</td><td>Released per approved grant milestone over up to 48 months; grants are published</td></tr>
+<tr><td>Liquidity and exchanges (60 M)</td><td>30 % available at launch for initial liquidity, 70 % released over 24 months</td></tr>
+<tr><td>Community distribution (50 M)</td><td>Airdrops and community rewards, locked for 6 months after distribution</td></tr>
+<tr><td>Foundation reserve (30 M)</td><td>Linear over 4 years, held in a multisig wallet; spending is published</td></tr>
+<tr><td>Early validators and faucets (10 M)</td><td>Stakes for the first independent validators and mainnet faucets. Test network coins have no value and are not converted into mainnet RJC</td></tr>
+</table>
+<p><b>Insider safeguards</b> <span class="tag t3">TESTNET 3</span>: founder, team and investor coins are locked by the protocol in vesting schedules written into the genesis (cliff, then linear release), so release can be checked by anyone on chain. Until released, locked coins cannot leave the account: no transfer, fee, stake, delegation, pool deposit or atomic swap. Locked coins cannot be bonded or delegated, so they also carry no governance votes. All insider addresses are published.</p>
+
+<h3>10.2 Staking emission <span class="tag t3">TESTNET 3</span></h3>
+<p>The 300 M RJC staking pool is paid out as block rewards over 10 years of 365.25 days from the genesis time, with the yearly budget falling by 20 % each year: year 1 pays 5<sup>9</sup>/(5<sup>10</sup> − 4<sup>10</sup>) ≈ 22.4 % of the pool, and the last year takes the rounding remainder, so exactly 300 M RJC are paid out. The schedule is time based: each block pays what the curve released since the previous block, so the block time and periods without blocks do not change it. The producer shares the reward with its delegators like a fee. The whole pool is reserved in the genesis, so allocations, stakes and emission together always fit under the hard cap.</p>
+<table>
+<thead><tr><th>Year</th><th class="n">Yearly budget (M RJC)</th><th class="n">Cumulative (M RJC)</th><th class="n">Per day (RJC)</th></tr></thead>
+<tr><td>1</td><td class="n">67.22</td><td class="n">67.22</td><td class="n">184,031</td></tr>
+<tr><td>2</td><td class="n">53.77</td><td class="n">120.99</td><td class="n">147,225</td></tr>
+<tr><td>3</td><td class="n">43.02</td><td class="n">164.01</td><td class="n">117,780</td></tr>
+<tr><td>4</td><td class="n">34.42</td><td class="n">198.43</td><td class="n">94,224</td></tr>
+<tr><td>5</td><td class="n">27.53</td><td class="n">225.96</td><td class="n">75,379</td></tr>
+<tr><td>6</td><td class="n">22.03</td><td class="n">247.98</td><td class="n">60,303</td></tr>
+<tr><td>7</td><td class="n">17.62</td><td class="n">265.60</td><td class="n">48,243</td></tr>
+<tr><td>8</td><td class="n">14.10</td><td class="n">279.70</td><td class="n">38,594</td></tr>
+<tr><td>9</td><td class="n">11.28</td><td class="n">290.98</td><td class="n">30,875</td></tr>
+<tr><td>10</td><td class="n">9.02</td><td class="n">300.00</td><td class="n">24,700</td></tr>
+</table>
+<p>After year 10 no new RJC are created; validators are then paid from transaction fees. Staking rewards depend on how much RJC is staked, on slashing and on fees. They are not a promise of any return.</p>
+
+<h3>10.3 Staking parameters</h3>
+<table class="keep">
+<thead><tr><th>Parameter</th><th>Testnet 3</th><th>Mainnet <span class="tag plan">PROPOSAL</span></th></tr></thead>
+<tr><td>Minimum validator stake</td><td>10,000 RJC</td><td>10,000 RJC</td></tr>
+<tr><td>Active validators</td><td>up to 50</td><td>up to 50, raised as the network grows</td></tr>
+<tr><td>Unbonding period</td><td>7 days</td><td>14 to 21 days; stake stays slashable during this time</td></tr>
+<tr><td>Slashing for double signing</td><td>50 %, reporter receives 10 % of it, rest burned</td><td>unchanged</td></tr>
+<tr><td>Delegation and commission</td><td>available; delegators share fees, rewards and slashing; a commission raise takes effect only after the unbonding period</td><td>unchanged; commission published on chain</td></tr>
+</table>
+
+<h3>10.4 Fees</h3>
+<p>On rj-testnet-2 every transaction pays at least the minimum fee set in the genesis, and the whole fee goes to the block producer. Creating a token, a DEX pool or a multisig wallet requires a higher one-time fee (100 RJC on the test networks), which also goes to the producer. The DEX pool fee of 0.3 % stays in the pool and belongs to the liquidity providers.</p>
+<p><b>Fee per byte and burn</b> <span class="tag t3">TESTNET 3</span>: post-quantum transactions are large and differ in size, so the minimum fee is a base fee plus a fee per byte of the signed transaction (signed data, the 2,420-byte signature and the 1,312-byte public key; a plain transfer is about 3,860 bytes). A set percentage of every fee is burned, so heavy use reduces supply; the rest goes to the producer and its delegators. Wallets compute the minimum before signing. <span class="tag plan">PROPOSAL</span> The final fee levels and burn rate will be set from public test network data.</p>
+
+<h2>11. Governance and upgrades</h2>
+<p><b>On-chain governance</b> <span class="tag t3">TESTNET 3</span>: holders of bonded RJC decide a fixed set of protocol parameters and coordinate upgrades by stake-weighted votes on chain. Proposals, votes, results and every change that took effect can be checked by anyone in the explorer and over RPC.</p>
+<ol>
+<li><b>Proposal:</b> any account with at least the minimum validator stake (own or delegated) can submit a proposal and pays the creation fee (100 RJC on the test networks), which limits spam. At most 16 proposals can be open at the same time. A proposal is either a <i>parameter change</i> or an <i>upgrade signal</i> (“all nodes run version X from block height H”).</li>
+<li><b>Vote:</b> yes, no or abstain, during a fixed voting period (one week on the planned networks). A later vote replaces an earlier one. Voting weight is the account’s own bonded stake plus the current value of its delegations. It is counted when the vote ends, so every coin counts once, where it is bonded at that moment. Coins in unbonding and locked (vesting) coins carry no votes. Delegators vote for themselves; a validator does not vote on behalf of its delegators.</li>
+<li><b>Result:</b> a vote counts only if at least 40 % of the total bonded and delegated stake took part (yes, no or abstain). A parameter change then needs more yes than no and takes effect 48 hours after the vote. An upgrade signal needs more than 2/3 of the yes and no votes, and its activation height must lie at least 14 days after the end of the vote, so every operator can update in time.</li>
+<li><b>Activation:</b> a vote never changes the software of a node. Operators install the new version themselves; the upgrade signal only fixes the height at which it activates. Nobody can force a change onto a node.</li>
+</ol>
+<table>
+<thead><tr><th style="width:30%">Parameter a vote can change</th><th>Allowed range</th></tr></thead>
+<tr><td>Minimum fee per transaction</td><td>0 – 10 RJC</td></tr>
+<tr><td>Fee per byte</td><td>0 – 0.01 RJC</td></tr>
+<tr><td>Share of every fee that is burned</td><td>0 – 100 %</td></tr>
+<tr><td>Fee for creating a token, pool or multisig wallet</td><td>0 – 10,000 RJC</td></tr>
+<tr><td>Minimum validator stake, size of the validator set</td><td>stake ≥ 1 base unit; 1 – 1,000 validators</td></tr>
+<tr><td>Unbonding period</td><td>1 – 90 days</td></tr>
+<tr><td>Slashing for double signing, reporter share</td><td>1 – 100 %; 0 – 100 % of the slashed amount</td></tr>
+</table>
+<p>The ranges are fixed in the protocol, so no vote can make fees so high that sending or voting becomes impossible. The 1,000,000,000 RJC hard cap, the emission, block time, era length, the finality rules, the allocations and vesting schedules, and the requirement for post-quantum signatures are not in the list and cannot be changed by any vote. Changes to them need new software that operators choose to run.</p>
+<p><b>Process around the vote:</b> larger changes are first written up as an RJ Improvement Proposal (RJIP) in the public repository, with motivation, specification, risks and a reference implementation, and discussed in the open; consensus changes also need a security review. Until mainnet the core team decides protocol changes; on-chain voting starts with the planned networks. <span class="tag plan">PROPOSAL</span> The final voting period, quorum and delays will be set from public test network data.</p>
+
+<div style="break-inside:avoid"><h2>12. Roadmap and gates</h2>
+<p>Each phase starts only when the gate before it is met. Dates are published per phase, not for the whole plan.</p>
+<div class="gates">
+<div class="phase done"><b>1 · Testnets 1 and 2 — done, November 2026</b><div>Post-quantum signatures, BFT finality, tokens, records, explorer and browser wallet, observer nodes on Linux, Windows and macOS</div></div>
+<div class="gate">Gate: internal security review closed ✓</div>
+<div class="phase next"><b>2 · Testnet 3 — next</b><div>Proof of stake with unpredictable producers, delegation, slashing, vesting, staking emission, fee per byte with burn, DEX, multisig, HTLC, cold payout address, trusted checkpoints; public source repository</div></div>
+<div class="gate">Gate: at least 4 independent validators, 99 % uptime over 4 weeks, rj-watch alerts live</div>
+<div class="phase"><b>3 · Audit and bridges</b><div>Independent external audit of node and bridge; TRON bridge on testnet, then Ethereum, BNB Chain and Solana</div></div>
+<div class="gate">Gate: no open critical audit findings, legal review (MiCA) completed, allocation and emission final</div>
+<div class="phase"><b>4 · Mainnet</b><div>New genesis with the final allocation of 1,000,000,000 RJC; at least 10 independent validators with at least 3 hosting providers</div></div>
+<div class="gate">Gate: mainnet stable, bridges audited</div>
+<div class="phase"><b>5 · Ecosystem</b><div>Wallets, exchange listings, DEX liquidity, grants; research into light clients, signature aggregation and optional privacy</div></div>
+</div>
+<p class="cap">Roadmap · 5 phases, 4 gates</p></div>
+
+<h2>13. Use cases</h2>
+<ol>
+<li><b>Long-lived records and timestamps.</b> Signed records anchor documents, signals or hashes of files with post-quantum signatures that remain verifiable for decades.</li>
+<li><b>Payments and settlement.</b> Transparent transfers with fixed rules and no upgradeable contract code are easy to audit.</li>
+<li><b>Treasury and escrow.</b> Native multisig wallets and HTLC locks support joint custody, vesting and delivery-versus-payment without contract risk.</li>
+<li><b>Tokens and trading.</b> Projects can issue tokens and pair them with RJC on the native DEX.</li>
+</ol>
+
+<h2>14. Related work</h2>
+<table class="keep">
+<thead><tr><th style="width:15%">Chain</th><th style="width:28%">Signatures</th><th>Difference to RJ Chain</th></tr></thead>
+<tr><td>Bitcoin</td><td>ECDSA and Schnorr (elliptic curves)</td><td>Largest network; a move to post-quantum signatures is under discussion but would need a soft fork and a migration of existing coins</td></tr>
+<tr><td>Ethereum</td><td>ECDSA for accounts, BLS for validators</td><td>General smart contracts; post-quantum migration is on the research roadmap</td></tr>
+<tr><td>Algorand</td><td>Ed25519 for accounts</td><td>Uses the post-quantum scheme Falcon for state proofs of its history, but not for account signatures</td></tr>
+<tr><td>QRL</td><td>XMSS (hash-based, stateful)</td><td>Post-quantum since 2018; XMSS keys can sign only a limited number of times and must track state, while ML-DSA is stateless</td></tr>
+<tr><td><b>RJ Chain</b></td><td>ML-DSA-44 (FIPS 204), everywhere</td><td>Stateless standardised post-quantum signatures from block 0, proof of stake with finality, native tokens, DEX, multisig and swaps without contracts</td></tr>
+</table>
+
+<h2>15. Quantum migration and crypto agility</h2>
+<p><b>Why now.</b> No date for a cryptographically relevant quantum computer can be given. NIST standardised ML-DSA in 2024 because moving large systems to new cryptography takes many years [1][12]. A chain that starts with post-quantum signatures avoids that migration.</p>
+<p><b>Parameter choice.</b> ML-DSA-44 (category 2) offers the smallest keys and signatures of the three ML-DSA sets, which keeps transactions at about 3.9 KB. ML-DSA-65 (category 3) and ML-DSA-87 (category 5) are stronger but larger.</p>
+<p><b>Hashes.</b> Grover's algorithm [4] roughly halves the security of a hash against preimage search: SHA-512 keeps about 256 bits and SHA-256 about 128 bits, both sufficient.</p>
+<p><b>Upgrade path</b> <span class="tag plan">PLANNED</span>: at an announced block height nodes accept both the old and the new parameter set; accounts move by signing a key rotation with their old key; validators switch at an era boundary. Balances stay unchanged and no token swap is needed. Moving validator keys to ML-DSA-65 will be evaluated once network tests show the bandwidth cost. A return to classical signatures is excluded.</p>
+
+<h2>16. Team and contacts</h2>
+<p>RJ Chain is developed by the RJ Chain Team. Names and roles of the core team, advisers, independent validator operators and the audit firm will be published before testnet 3 and in any case before any token sale.</p>
+<ul>
+<li>Explorer, wallet and node downloads: <a href="https://rjchain.pw">https://rjchain.pw</a></li>
+<li>Project: <a href="https://rjchain.pw">https://rjchain.pw</a></li>
+<li>Source code: MIT licence; the public repository opens with testnet 3</li>
+</ul>
+
+<h2>17. Legal and regulatory</h2>
+<p>RJC is intended as a utility coin for fees and staking. No coins are offered for sale before a legal review is complete. This paper is a technical description; it is not an offer, not investment advice and not legal advice.</p>
+<ul>
+<li><b>MiCA (EU):</b> offering a crypto-asset to the public in the EU or seeking admission to trading requires a crypto-asset white paper in the format of Regulation (EU) 2023/1114 [7], notified to the competent authority. This technical paper does not replace it.</li>
+<li><b>Other jurisdictions:</b> rules in the United States, the United Kingdom, Singapore and other markets will be reviewed with counsel before any offer there.</li>
+<li><b>Anti-money laundering:</b> the protocol holds no customer funds. Exchanges and wallet services that offer RJC follow their own KYC and travel-rule duties; public balances make audits and tracing possible.</li>
+<li><b>Tax and staking risk:</b> holders are responsible for their own taxes; staking rewards are often taxable income. Staking carries risk: rewards vary, slashing can reduce stake and unbonded funds stay locked during the unbonding period.</li>
+<li><b>Licence:</b> the software is open source under the MIT licence, without warranty.</li>
+<li><b>Test networks:</b> test coins have no value, cannot be bought or sold and will not be converted into mainnet coins.</li>
+</ul>
+
+<h2>18. Risks and limitations</h2>
+<table>
+<thead><tr><th style="width:34%">Risk</th><th>Mitigation</th></tr></thead>
+<tr><td>Few validators, run by the project</td><td>Recruit independent operators; mainnet only after the gates in section 12</td></tr>
+<tr><td>Bugs in new code</td><td>Tests, fuzzing, internal review, external audit before mainnet, upgrades at announced heights</td></tr>
+<tr><td>Predictable block producers</td><td>RANDAO hash-chain reveals; producers known at most one era in advance (section 4.2)</td></tr>
+<tr><td>Larger signatures limit throughput</td><td>Binary formats, parallel verification, byte limit per block, research into aggregation</td></tr>
+<tr><td>Weakness found in ML-DSA</td><td>NIST standard with years of public analysis; parameter upgrade path (section 15)</td></tr>
+<tr><td>Bridge hacks</td><td>Atomic swaps first; bridges only with threshold multisig and audit</td></tr>
+<tr><td>Supply concentration with insiders (45 % for founder, team and investors)</td><td>Long vesting enforced on chain, published addresses, locked coins without voting power</td></tr>
+<tr><td>Stake concentration</td><td>Cap on active validators, stake-weighted slots, slashing, delegation to smaller validators</td></tr>
+<tr><td>Governance capture</td><td>40 % quorum; more than 2/3 and at least 14 days notice for upgrades; only listed parameters within fixed ranges; cap, emission, finality rules and vesting outside governance; locked insider coins carry no votes</td></tr>
+<tr><td>No general smart contracts</td><td>Deliberate trade-off for security; new features come as audited protocol upgrades</td></tr>
+<tr><td>Low adoption</td><td>Clear use cases, grants, easy wallet and one-line node install</td></tr>
+<tr><td>Regulatory change</td><td>Legal review before any sale, transparent design</td></tr>
+</table>
+
+<h2>19. Conclusion</h2>
+<p>RJ Chain is built on the view that money and records should stay secure after quantum computers arrive. It starts post-quantum instead of migrating later, keeps its features in a small protocol that can be audited instead of arbitrary contracts, and fixes the supply at 1,000,000,000 RJC. The next milestone is testnet 3 with independent validators. Anyone can run an observer node today and follow the progress at rjchain.pw.</p>
+
+<h2>References</h2>
+<ol class="refs">
+<li>NIST, FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA), August 2024.</li>
+<li>NIST, FIPS 180-4: Secure Hash Standard, August 2015.</li>
+<li>P. W. Shor, "Algorithms for quantum computation: discrete logarithms and factoring", FOCS 1994.</li>
+<li>L. K. Grover, "A fast quantum mechanical algorithm for database search", STOC 1996.</li>
+<li>V. Buterin, V. Griffith, "Casper the Friendly Finality Gadget", arXiv:1710.09437.</li>
+<li>E. Buchman, J. Kwon, Z. Milosevic, "The latest gossip on BFT consensus", arXiv:1807.04938.</li>
+<li>Regulation (EU) 2023/1114 on markets in crypto-assets (MiCA), Official Journal L 150, 9 June 2023.</li>
+<li>V. Buterin, A. Van de Sande, EIP-55: Mixed-case checksum address encoding, 2016.</li>
+<li>P. Wuille, G. Maxwell, BIP-173: Base32 address format for native v0-16 witness outputs (Bech32), 2017.</li>
+<li>Cambridge Centre for Alternative Finance, Cambridge Bitcoin Electricity Consumption Index.</li>
+<li>Lightning Network specifications, BOLT #3: Bitcoin transaction and script formats (HTLC outputs).</li>
+<li>NIST, Post-Quantum Cryptography project, csrc.nist.gov.</li>
+</ol>
+
+<h2>Glossary</h2>
+<dl class="gl">
+<dt>BFT</dt><dd>Byzantine fault tolerance: agreement even when some participants act maliciously.</dd>
+<dt>Checkpoint</dt><dd>The block at the start of an epoch that validators vote on.</dd>
+<dt>Epoch / slot</dt><dd>A slot is the time for one block; on RJ Chain an epoch lasts one slot, at least two seconds.</dd>
+<dt>Era</dt><dd>100 blocks; the validator set changes only at era boundaries.</dd>
+<dt>Finality</dt><dd>A block that can no longer be reverted.</dd>
+<dt>HTLC</dt><dd>Hash time-locked contract: funds released with a secret or returned after a deadline.</dd>
+<dt>ML-DSA</dt><dd>Module-lattice digital signature algorithm (FIPS 204); sets 44, 65 and 87 match NIST categories 2, 3 and 5.</dd>
+<dt>Proof of stake</dt><dd>Validators are chosen by locked coins (stake) instead of mining.</dd>
+<dt>Slashing</dt><dd>Loss of stake as a penalty for provable misbehaviour.</dd>
+<dt>Unbonding</dt><dd>Waiting time between unstaking and withdrawal, during which stake can still be slashed.</dd>
+<dt>Vesting / cliff</dt><dd>Gradual release of coins; the cliff is the period before anything is released.</dd>
+<dt>wRJC</dt><dd>Wrapped RJC: a token on another chain backed by RJC locked on RJ Chain.</dd>
+</dl>
+
+<h2>Document history</h2>
+<table class="keep">
+<thead><tr><th style="width:16%">Version</th><th style="width:18%">Date</th><th>Changes</th></tr></thead>
+<tr><td>0.1</td><td>27 Nov 2026</td><td>First draft: architecture, measurements, allocation proposal, roadmap</td></tr>
+<tr><td>0.3</td><td>28 Nov 2026</td><td>Implementation status for every feature; corrected security assumptions and cryptographic details; allocation with founder, team and investor shares and vesting; emission and staking parameters; fees as implemented; related work; quantum migration; legal section extended</td></tr>
+<tr><td>0.4</td><td>29 Nov 2026</td><td>Implemented in testnet 3: unpredictable producers (RANDAO), delegation, vesting, time-based staking emission shared with delegators, fee per byte with burn</td></tr>
+<tr><td>0.5</td><td>2 Dec 2026</td><td>Implemented in testnet 3: on-chain governance with stake-weighted votes on a fixed list of parameters and on upgrade signals, shown in the explorer (section 11)</td></tr>
+</table>
+
+<p class="end">RJ Chain is an independent open-source project – <a href="https://rjchain.pw">rjchain.pw</a>.</p>
+</body>
+</html>
