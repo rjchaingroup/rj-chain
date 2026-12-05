@@ -1,6 +1,20 @@
 # RJ Chain
 
-RJ Chain is a small Proof-of-Authority blockchain written in Rust, with **post-quantum signatures (ML-DSA-44, NIST FIPS 204)**. Native coin: **RJC** (8 decimals).
+**A layer-1 blockchain that is quantum-safe from block 0.** Every block, transaction and wallet is signed with **ML-DSA-44 (NIST FIPS 204)** – no migration needed when large quantum computers arrive. Written in Rust, native coin **RJC** (8 decimals).
+
+[Explorer](https://rjchain.pw) · [White Paper](https://rjchain.pw/whitepaper) · [Bitcoin Quantum Risk Checker](https://rjchain.pw/quantum-checker) · [Post-quantum measurements](https://rjchain.pw/quantum-report)
+
+### Why post-quantum?
+Bitcoin, Ethereum and most chains sign with elliptic curves (ECDSA, Schnorr, Ed25519), which Shor's algorithm on a large quantum computer can break. Bitcoin is debating how to migrate (BIP-360 / BIP-361). RJ Chain started with NIST's post-quantum standard instead and publishes what it costs in practice:
+
+| | Bitcoin (Schnorr) | RJ Chain (ML-DSA-44) |
+|---|---|---|
+| Signature | 64 B | 2,420 B |
+| Public key | 32 B | 1,312 B |
+| Simple transfer | ~141 vB | 3,857 B |
+| Verification (desktop, all cores) | – | ~11,800 transfers/s |
+
+Also from the RJ Chain team: the **[Bitcoin Quantum Risk Checker](https://rjchain.pw/quantum-checker)** – check whether a Bitcoin address or a whole wallet (xpub, scanned in your browser) has an exposed public key. Source: [`tools/quantum-checker`](tools/quantum-checker).
 
 > ⚠️ **Testnet only.** `rj-testnet-2` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
 
