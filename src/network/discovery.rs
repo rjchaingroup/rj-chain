@@ -247,12 +247,15 @@ impl PeerBook {
     /// Keep up to MAX_ACTIVE good peers active; with `rotate` one of them is swapped for another
     pub fn refresh_active(&mut self, rotate: bool) {
         self.active.retain(|a| self.known.get(a).map_or(false, |e| e.fails < 2));
+        let mut dropped = None;
         if rotate && self.active.len() >= MAX_ACTIVE {
             let i = rand_below(self.active.len());
-            self.active.remove(i);
+            dropped = Some(self.active.remove(i));
         }
+        // FIX 2026-12-06: the peer just rotated out is not picked again in the same round
+        // (before, it came straight back now and then, so rotation did nothing)
         let mut pool: Vec<String> = self.known.iter()
-            .filter(|(u, e)| e.fails == 0 && !self.active.contains(u) && !self.own.contains(*u))
+            .filter(|(u, e)| e.fails == 0 && !self.active.contains(u) && !self.own.contains(*u) && dropped.as_ref() != Some(*u))
             .map(|(u, _)| u.clone()).collect();
         shuffle(&mut pool);
         for u in pool {
@@ -260,6 +263,12 @@ impl PeerBook {
                 break;
             }
             self.active.push(u);
+        }
+        // nobody else to take: keep the old peer rather than run with one less
+        if let Some(d) = dropped {
+            if self.active.len() < MAX_ACTIVE && !self.active.contains(&d) {
+                self.active.push(d);
+            }
         }
     }
 
@@ -324,10 +333,13 @@ mod tests {
         }
         b.refresh_active(false);
         assert_eq!(b.active.len(), MAX_ACTIVE);
-        let before = b.active.clone();
-        b.refresh_active(true);
-        assert_eq!(b.active.len(), MAX_ACTIVE);
-        assert!(b.active != before || b.known.len() == MAX_ACTIVE);
+        // rotation always swaps in a different peer (checked many times: it is random)
+        for _ in 0..500 {
+            let before = b.active.clone();
+            b.refresh_active(true);
+            assert_eq!(b.active.len(), MAX_ACTIVE);
+            assert!(b.active.iter().any(|a| !before.contains(a)), "rotation brought in a new peer");
+        }
         // a failing peer leaves the active set, a banned one is gone for a day
         let a0 = b.active[0].clone();
         b.fail(&a0, 2);
