@@ -255,6 +255,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "feePerByte": c.rules.fee_per_byte.to_string(),
                 "feeBurnPct": c.rules.fee_burn_pct,
                 "emissionTotal": c.genesis.emission_total().to_string(),
+                "emissionYears": c.genesis.emission_years(),
                 "emitted": c.genesis.emitted_at(head.timestamp).to_string(),
                 "emissionNextYear": c.genesis.emitted_at(head.timestamp.saturating_add(crate::blockchain::genesis::EMISSION_YEAR))
                     .saturating_sub(c.genesis.emitted_at(head.timestamp)).to_string(),

@@ -100,11 +100,13 @@ Anyone can bond RJC with a validator without running a node:
     rj-chain genesis … --pos-stake 100000 --emission 300000000 \
         --min-fee 0.00001 --fee-per-byte 0.0000001 --fee-burn-pct 30
 
-- **Emission**: `--emission` RJC are paid to block producers over 10 years (365.25 days each)
-  from the genesis time. Year 1 pays 5^9/(5^10 − 4^10) ≈ 22.4 % of the total, every following
-  year 80 % of the year before; the last year takes the rounding remainder, so exactly the total
-  is paid out (300 M → 67.22 M in year 1, 9.02 M in year 10). The amount is reserved in the
-  genesis: allocations + stakes + emission must fit under the 1 billion cap.
+- **Emission**: `--emission` RJC are paid to block producers over `--emission-years` N years
+  (1–30, default 10; 365.25 days each) from the genesis time. Year 1 pays
+  5^(N−1)/(5^N − 4^N) of the total, every following year 80 % of the year before; the last year
+  takes the rounding remainder, so exactly the total is paid out. 300 M over 3 years (testnet-3):
+  123.0 M, 98.4 M, 78.7 M; over 10 years: 67.22 M in year 1, 9.02 M in year 10. The amount is
+  reserved in the genesis: allocations + stakes + emission must fit under the 1 billion cap.
+  `emission_years` is part of the genesis (left out when 10, so older networks keep their hash).
 - The curve is time based: a block pays what the curve released since the previous block, so
   quiet periods without blocks lose nothing and the block time does not change the schedule.
   The producer's delegators get their share of the reward exactly as of a fee (by weight,
@@ -116,7 +118,7 @@ Anyone can bond RJC with a validator without running a node:
   RANDAO commits and the explorer wallet raise the fee to this minimum automatically.
 - **Burn**: `--fee-burn-pct` of every fee is burned (leaves the supply); the rest goes to the
   producer and its delegators.
-- `getChainInfo` shows `feePerByte`, `feeBurnPct`, `emissionTotal`, `emitted` and
+- `getChainInfo` shows `feePerByte`, `feeBurnPct`, `emissionTotal`, `emissionYears`, `emitted` and
   `emissionNextYear`; the explorer shows them on the About page.
 - All three fields are left out of the genesis hash when 0, so testnet-2 keeps its hash.
 
@@ -140,7 +142,8 @@ Stake-weighted on-chain votes, as in section 11 of the white paper. Enable it in
   A delegator's vote is its own; a validator never votes for its delegators. Locked vesting
   coins cannot be bonded, so they carry no votes. Coins in unbonding carry no votes either.
 - **Proposing** needs at least `min_stake` of own or delegated stake and the token creation fee
-  as the fee. At most 16 proposals can be in voting at once.
+  as the fee. That fee is **burned in full** (nobody earns from spam). At most 16 proposals can
+  be in voting at once, and at most 2 per address, so one address cannot block governance.
 - **Result**: the weights are counted when the vote ends, so every coin counts once, where it is
   bonded at that moment. A later vote replaces an earlier one.
   - Quorum: yes + no + abstain ≥ 40 % of the total stake.

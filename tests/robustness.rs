@@ -43,7 +43,7 @@ fn setup() -> (Blockchain, KeyPair, Vec<KeyPair>) {
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, chain_id: "fuzz".into(), timestamp: T0,
         staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(val.public_key.clone()), amount: 1_000_000, randao_commit: None }],
-            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0,
+            min_stake: 1000, max_validators: 5, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0, emission_years: 0,
             gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(val.public_key.clone())], record_writers: vec![],
         allocations: users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000 }).collect(),
@@ -85,6 +85,7 @@ fn random_transactions_never_panic_and_failed_blocks_change_nothing() {
     let mut r = Rng(0x1234_5678_9abc_def1);
     let mut ts = T0;
     let mut accepted = 0;
+    let mut burned = 0u64; // governance proposal fees are burned in full
     for _ in 0..1000 {
         let k = &users[r.below(3) as usize];
         let from = public_key_to_address(&k.public_key);
@@ -96,9 +97,10 @@ fn random_transactions_never_panic_and_failed_blocks_change_nothing() {
         let _ = chain.check_transaction(&tx);
         ts += 1;
         let before = (chain.height(), chain.total_supply(), chain.balances.clone(), chain.x.pools.clone(), chain.x.stakes.clone());
+        let gov_fee = if matches!(tx.action, rj_chain::blockchain::TxAction::GovPropose { .. }) { tx.fee } else { 0 };
         let b = chain.build_block(&val, vec![tx], vec![], ts).unwrap();
         match chain.apply_block(b, false) {
-            Ok(()) => accepted += 1,
+            Ok(()) => { accepted += 1; burned += gov_fee; }
             Err(_) => {
                 assert_eq!(before.0, chain.height());
                 assert_eq!(before.1, chain.total_supply());
@@ -108,8 +110,8 @@ fn random_transactions_never_panic_and_failed_blocks_change_nothing() {
             }
         }
     }
-    // supply only changes through slashing (impossible here) or rewards (0)
-    assert_eq!(chain.total_supply(), 3_000_000_000 + 1_000_000);
+    // supply only changes through slashing (impossible here), rewards (0) and burned proposal fees
+    assert_eq!(chain.total_supply(), 3_000_000_000 + 1_000_000 - burned);
     assert!(accepted > 5, "some random transactions should be valid ({})", accepted);
 }
 

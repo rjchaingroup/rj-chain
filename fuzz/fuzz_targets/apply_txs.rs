@@ -34,6 +34,7 @@ fn genesis(k: &Keys) -> GenesisConfig {
         staking: Some(StakingConfig { genesis_stakes: vec![GenesisStake { public_key: PubKey(k.val.public_key.clone()), amount: 10_000_000_000_000, randao_commit: None }],
             min_stake: 1000, max_validators: 1, unbonding_secs: 10, era_blocks: 3, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false,
             emission_total: 10_000_000_000_000,
+            emission_years: 5,
             gov: Some(rj_chain::blockchain::genesis::GovConfig { voting_secs: 60, quorum_pct: 1, param_delay_secs: 0, upgrade_delay_secs: 0 }) }),
         authorities: vec![PubKey(k.val.public_key.clone())], record_writers: vec![],
         allocations: k.users.iter().map(|u| Allocation { address: public_key_to_address(&u.public_key), amount: 1_000_000_000_000 }).collect(),
@@ -145,7 +146,8 @@ fuzz_target!(|data: &[u8]| {
         let step = 1 + (input.u8() % 32) as i64;
         ts += step;
         // fee and burn rules in force for this block (governance may change them at its end)
-        let burn_now = chain.rules.fee_burn(tx.fee);
+        // (a governance proposal's fee is burned in full)
+        let burn_now = if matches!(tx.action, TxAction::GovPropose { .. }) { tx.fee } else { chain.rules.fee_burn(tx.fee) };
         let before = (chain.height(), chain.total_supply(), chain.balances.clone(), chain.x.stakes.clone(), chain.x.pools.clone());
         let block = chain.build_block(&k.val, vec![tx.clone()], vec![], ts).unwrap();
         match chain.apply_block(block, false) {

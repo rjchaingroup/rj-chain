@@ -49,10 +49,13 @@ struct GenesisArgs {
     /// Percent of every transaction fee that is burned (0–100)
     #[arg(long, default_value_t = 0)]
     fee_burn_pct: u8,
-    /// PoS: new RJC paid to block producers over 10 years, each year 80 % of the one before
+    /// PoS: new RJC paid to block producers over --emission-years years, each year 80 % of the one before
     /// (reserved in the genesis, counts against the 1 billion cap)
     #[arg(long, default_value = "0")]
     emission: String,
+    /// Years over which --emission is paid out (1–30); each year pays 80 % of the year before
+    #[arg(long, default_value_t = 10)]
+    emission_years: u8,
     /// PoS: on-chain governance with this voting period in seconds (0 = off). Quorum 40 %,
     /// parameter changes take effect 48 h after the vote, upgrades need 14 days notice
     #[arg(long, default_value_t = 0)]
@@ -246,6 +249,9 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
     if g.fee_burn_pct > 100 {
         return Err("--fee-burn-pct must be 0–100".into());
     }
+    if !(1..=rj_chain::blockchain::genesis::EMISSION_YEARS_MAX).contains(&g.emission_years) {
+        return Err("--emission-years must be 1–30".into());
+    }
     if emission_total > 0 && g.pos_stake.is_none() {
         return Err("--emission needs proof of stake (--pos-stake)".into());
     }
@@ -283,6 +289,8 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
                 block_reward: 0,
                 randao: true,
                 emission_total,
+                // 10 = the default: leave it out so the genesis looks like before
+                emission_years: if emission_total == 0 || g.emission_years == 10 { 0 } else { g.emission_years },
                 gov,
             })
         }

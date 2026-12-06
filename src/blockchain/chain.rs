@@ -153,6 +153,9 @@ impl Blockchain {
             if st.emission_total > 0 && st.block_reward > 0 {
                 return Err(RJError::ConsensusError("Use either a fixed block_reward or an emission_total, not both".into()));
             }
+            if st.emission_years > crate::blockchain::genesis::EMISSION_YEARS_MAX {
+                return Err(RJError::ConsensusError("emission_years must be 1-30 (0 = 10)".into()));
+            }
             // the emission is reserved up front, so it always fits under the cap
             total = total.checked_add(st.emission_total).ok_or_else(|| RJError::InvalidBlock("Genesis supply overflow".into()))?;
         }
@@ -358,6 +361,12 @@ impl Blockchain {
                 } else {
                     let id = crate::blockchain::gov::proposal_id(&tx.chain_id, &tx.from, tx.nonce);
                     if let Some(p) = diff.x.gov.get(&id).or_else(|| self.x.gov.get(&id)) { l.x.gov.insert(id, p.clone()); }
+                    // the sender's open proposals (limit per proposer); diff entries win
+                    for (pid, p) in self.x.gov.iter().chain(diff.x.gov.iter()) {
+                        if p.proposer == tx.from {
+                            l.x.gov.insert(*pid, p.clone());
+                        }
+                    }
                     l.x.gov_open = diff.x.gov_open.or(self.x.gov_open);
                 }
             }
@@ -641,7 +650,8 @@ impl Blockchain {
             l.balances.insert(tx.to, to_bal);
         }
         // part of the fee is burned (it was debited above and is credited to nobody)
-        let paid = tx.fee - g.fee_burn(tx.fee);
+        // a governance proposal's fee is burned in full (spam costs the proposer, nobody earns it)
+        let paid = if matches!(tx.action, TxAction::GovPropose { .. }) { 0 } else { tx.fee - g.fee_burn(tx.fee) };
         if paid > 0 {
             let keep = ext::share_fee(c, l, producer_addr, paid)?;
             let p = Self::add(l.balances.get(producer_addr).copied().unwrap_or(0), keep)?;

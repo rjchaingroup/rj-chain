@@ -20,6 +20,9 @@ use std::collections::HashMap;
 
 /// Open proposals at the same time (spam limit)
 pub const GOV_MAX_OPEN: u32 = 16;
+/// Open proposals per proposer (FIX 2026-12-06: one address could fill all GOV_MAX_OPEN slots and
+/// block governance for a whole voting period). The proposal fee is burned in full as well.
+pub const GOV_MAX_OPEN_PER_PROPOSER: usize = 2;
 pub const GOV_MAX_TITLE: usize = 128;
 pub const GOV_MAX_NAME: usize = 64;
 
@@ -292,6 +295,11 @@ pub fn apply_tx(c: &super::ext::Ctx, l: &mut super::chain::Ledger, tx: &crate::b
                 if param_value(c.g, name).is_none() {
                     return bad(format!("Parameter '{}' does not exist on this network", name));
                 }
+            }
+            // the sender's open proposals are loaded into `l` (Blockchain::touched)
+            let mine = l.x.gov.values().filter(|p| p.proposer == tx.from && p.state == "voting").count();
+            if mine >= GOV_MAX_OPEN_PER_PROPOSER {
+                return bad(format!("At most {} open proposals per address – wait until one of yours ends", GOV_MAX_OPEN_PER_PROPOSER));
             }
             let open = l.x.gov_open.unwrap_or(0);
             if open >= GOV_MAX_OPEN {

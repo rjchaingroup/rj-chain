@@ -78,27 +78,31 @@ fn is_zero_u8(v: &u8) -> bool {
 
 /// Length of an emission year (365.25 days)
 pub const EMISSION_YEAR: i64 = 31_557_600;
-/// Years over which the emission is paid out; each year pays 4/5 of the year before
+/// Default number of years over which the emission is paid out (genesis `emission_years` = 0)
 pub const EMISSION_YEARS: u32 = 10;
+/// Allowed range for `emission_years` in a genesis
+pub const EMISSION_YEARS_MAX: u8 = 30;
 
-/// Coins emitted by `secs` seconds after the genesis, out of `total`. Year y (0-based) has the
-/// budget total·4^y·5^(9−y) / (5^10 − 4^10) (each year 80 % of the one before; the last year
-/// takes the rounding remainder), paid out linearly over that year. Never decreases, reaches
-/// exactly `total` after EMISSION_YEARS years.
-pub fn emitted(total: u64, secs: i64) -> u64 {
+/// Coins emitted by `secs` seconds after the genesis, out of `total`, paid out over `years` years
+/// (N; 0 = EMISSION_YEARS). Year y (0-based) has the budget total·4^y·5^(N−1−y) / (5^N − 4^N)
+/// (each year 80 % of the one before; the last year takes the rounding remainder), paid out
+/// linearly over that year. Never decreases, reaches exactly `total` after N years.
+/// u128 is enough: total ≤ 10^17 units, 5^29 < 2·10^20.
+pub fn emitted(total: u64, years: u8, secs: i64) -> u64 {
+    let n: u32 = if years == 0 { EMISSION_YEARS } else { years.min(EMISSION_YEARS_MAX) as u32 };
     if total == 0 || secs <= 0 {
         return 0;
     }
-    let denom: u128 = 5u128.pow(EMISSION_YEARS) - 4u128.pow(EMISSION_YEARS);
+    let denom: u128 = 5u128.pow(n) - 4u128.pow(n);
     let budget = |y: u32| -> u128 {
-        if y + 1 == EMISSION_YEARS {
-            total as u128 - (0..y).map(|i| total as u128 * 4u128.pow(i) * 5u128.pow(EMISSION_YEARS - 1 - i) / denom).sum::<u128>()
+        if y + 1 == n {
+            total as u128 - (0..y).map(|i| total as u128 * 4u128.pow(i) * 5u128.pow(n - 1 - i) / denom).sum::<u128>()
         } else {
-            total as u128 * 4u128.pow(y) * 5u128.pow(EMISSION_YEARS - 1 - y) / denom
+            total as u128 * 4u128.pow(y) * 5u128.pow(n - 1 - y) / denom
         }
     };
     let year = (secs / EMISSION_YEAR) as u64;
-    if year >= EMISSION_YEARS as u64 {
+    if year >= n as u64 {
         return total;
     }
     let y = year as u32;
@@ -182,12 +186,16 @@ pub struct StakingConfig {
     /// its producer's hash chain. Off for networks created before v0.7.
     #[serde(default)]
     pub randao: bool,
-    /// New RJC paid out over EMISSION_YEARS years from the genesis time (see `emitted`). Each
+    /// New RJC paid out over `emission_years` years from the genesis time (see `emitted`). Each
     /// block pays what was emitted since the previous block, shared with the producer's
     /// delegators like a fee. Reserved in the genesis: allocations + stakes + this ≤ MAX_SUPPLY.
     /// Omitted from the hash when 0.
     #[serde(default, skip_serializing_if = "is_zero", with = "crate::u64str")]
     pub emission_total: u64,
+    /// Years over which `emission_total` is paid out (1–30, chosen per network at the genesis).
+    /// 0 = EMISSION_YEARS (10). Omitted from the hash when 0, so older genesis files keep their hash.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub emission_years: u8,
     /// On-chain governance (stake-weighted votes on parameter changes and upgrade signals).
     /// None = off. Omitted from the hash when None, so older genesis files keep their hash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,9 +305,16 @@ impl GenesisConfig {
     pub fn emission_total(&self) -> u64 {
         self.staking.as_ref().map_or(0, |s| s.emission_total)
     }
+    /// Years over which the emission is paid out (EMISSION_YEARS when the genesis does not say)
+    pub fn emission_years(&self) -> u8 {
+        match self.staking.as_ref().map_or(0, |s| s.emission_years) {
+            0 => EMISSION_YEARS as u8,
+            y => y,
+        }
+    }
     /// Coins emitted up to this block time
     pub fn emitted_at(&self, time: i64) -> u64 {
-        emitted(self.emission_total(), time.saturating_sub(self.timestamp))
+        emitted(self.emission_total(), self.emission_years(), time.saturating_sub(self.timestamp))
     }
     pub fn hash(&self) -> Hash {
         hash_sha512(&bincode::serialize(self).unwrap())

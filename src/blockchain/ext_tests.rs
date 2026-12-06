@@ -45,7 +45,7 @@ fn setup_cfg(pos: bool, n_vals: usize, randao: bool, tweak: impl FnOnce(&mut Gen
     let staking = pos.then(|| StakingConfig {
         genesis_stakes: vals.iter().map(|v| GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000_000,
             randao_commit: randao.then(|| crate::consensus::randao::commit(&v.secret_key, 0)) }).collect(),
-        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao, emission_total: 0, gov: None
+        min_stake: 500_000, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao, emission_total: 0, emission_years: 0, gov: None
     });
     let cfg = GenesisConfig {
         decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 10, staking, chain_id: "test".into(), timestamp: T0,
@@ -837,7 +837,7 @@ fn supply_hard_cap_one_billion() {
         allocations: vec![Allocation { address: addr(&u), amount: alloc }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
         staking: Some(StakingConfig {
             genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
-            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0, gov: None
+            min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: reward, randao: false, emission_total: 0, emission_years: 0, gov: None
         }),
     };
     // genesis above the cap is rejected (allocations + stakes)
@@ -1294,34 +1294,51 @@ fn delegators_share_a_slash() {
 fn emission_curve() {
     use crate::blockchain::genesis::{emitted, EMISSION_YEAR as Y};
     let total = 300_000_000 * crate::units::COIN;
-    assert_eq!(emitted(total, 0), 0);
-    assert_eq!(emitted(total, -5), 0);
+    assert_eq!(emitted(total, 0, 0), 0);
+    assert_eq!(emitted(total, 0, -5), 0);
     // year 1 = total · 5^9 / (5^10 − 4^10) ≈ 22.4 %
-    let y1 = emitted(total, Y);
+    let y1 = emitted(total, 0, Y);
     assert_eq!(y1, (total as u128 * 1_953_125 / 8_717_049) as u64);
     // half a year in: half of year 1
-    assert_eq!(emitted(total, Y / 2), y1 / 2);
+    assert_eq!(emitted(total, 0, Y / 2), y1 / 2);
     // each year pays 80 % of the year before
     let mut prev = y1;
     for y in 2..=9 {
-        let this = emitted(total, y * Y) - emitted(total, (y - 1) * Y);
+        let this = emitted(total, 0, y * Y) - emitted(total, 0, (y - 1) * Y);
         let ratio = this as f64 / prev as f64;
         assert!((ratio - 0.8).abs() < 1e-6, "year {}: {}", y, ratio);
         prev = this;
     }
     // exactly the total after 10 years, never more
-    assert_eq!(emitted(total, 10 * Y), total);
-    assert!(emitted(total, 10 * Y - 1) < total);
-    assert_eq!(emitted(total, 50 * Y), total);
+    assert_eq!(emitted(total, 0, 10 * Y), total);
+    assert!(emitted(total, 0, 10 * Y - 1) < total);
+    assert_eq!(emitted(total, 0, 50 * Y), total);
     // never decreases
     let mut last = 0;
     for i in 0..2_000 {
-        let e = emitted(total, i * (Y / 173));
+        let e = emitted(total, 0, i * (Y / 173));
         assert!(e >= last);
         last = e;
     }
     // the largest possible total does not overflow
-    assert_eq!(emitted(crate::units::MAX_SUPPLY, 10 * Y), crate::units::MAX_SUPPLY);
+    assert_eq!(emitted(crate::units::MAX_SUPPLY, 0, 10 * Y), crate::units::MAX_SUPPLY);
+    // a network can choose its own length: 5 years ends after 5 years, 1 and 30 are the limits
+    for years in [1u8, 4, 5, 7, 30] {
+        let n = years as i64;
+        assert_eq!(emitted(total, years, n * Y), total, "{} years", years);
+        assert!(emitted(total, years, n * Y - 1) < total);
+        assert_eq!(emitted(crate::units::MAX_SUPPLY, years, n * Y), crate::units::MAX_SUPPLY);
+        let mut prev = 0;
+        for y in 1..=n {
+            let this = emitted(total, years, y * Y) - emitted(total, years, (y - 1) * Y);
+            if y > 1 && y < n {
+                assert!(this < prev && this * 10 >= prev * 8 - 10, "year {} of {}: 80 % of the year before", y, years);
+            }
+            prev = this;
+        }
+    }
+    assert_eq!(emitted(total, 10, 3 * Y), emitted(total, 0, 3 * Y), "0 means 10 years");
+    assert!(emitted(total, 5, Y) > emitted(total, 10, Y), "shorter emission pays more per year");
 }
 
 #[test]
@@ -1375,7 +1392,7 @@ fn emission_genesis_rules() {
             allocations: vec![Allocation { address: [1; 32], amount: 600_000_000 * COIN }], message: "t".into(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1_000 * COIN, randao_commit: None }],
-                min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0, gov: None
+                min_stake: 1, max_validators: 3, unbonding_secs: 100, era_blocks: 5, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: false, emission_total: 0, emission_years: 0, gov: None
             }),
         };
         f(&mut g);
@@ -1383,6 +1400,8 @@ fn emission_genesis_rules() {
     };
     // the emission is reserved: 600 M + 1 000 + 300 M fits, 400 M more does not
     assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = 300_000_000 * COIN).is_ok());
+    assert!(try_cfg(&|g| { let st = g.staking.as_mut().unwrap(); st.emission_total = 300_000_000 * COIN; st.emission_years = 5; }).is_ok());
+    assert!(try_cfg(&|g| { let st = g.staking.as_mut().unwrap(); st.emission_total = 300_000_000 * COIN; st.emission_years = 31; }).is_err());
     assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = 400_000_000 * COIN).is_err());
     assert!(try_cfg(&|g| g.staking.as_mut().unwrap().emission_total = MAX_SUPPLY).is_err());
     // not together with a fixed block reward
@@ -1597,7 +1616,7 @@ fn gov_rules_and_limits() {
         x.validate()
     };
     // things governance can never touch are not in the list
-    for name in ["block_time", "era_blocks", "emission_total", "max_supply", "chain_id", "decimals", "randao"] {
+    for name in ["block_time", "era_blocks", "emission_total", "emission_years", "max_supply", "chain_id", "decimals", "randao"] {
         assert!(bad_tx(GovChange::Param { name: name.into(), value: 1 }, "x").is_err(), "{} must not be governable", name);
     }
     // bounds: fees can never become prohibitive, unbonding stays 1-90 days
@@ -1615,14 +1634,47 @@ fn gov_rules_and_limits() {
     // 'to' must be the sender
     assert!(t(&v[0], addr(&v[1]), TxAction::GovPropose { change: fee_param(1), title: "t".into() }, 10, n).validate().is_err());
     assert!(t(&v[0], addr(&v[1]), TxAction::GovVote { proposal: Hash::zero(), choice: GovChoice::Yes }, 0, n).validate().is_err());
-    // at most GOV_MAX_OPEN proposals in voting
-    for i in 0..crate::blockchain::gov::GOV_MAX_OPEN as u64 {
-        s.propose(&v[(i % 3) as usize], fee_param(i)).unwrap();
+    // at most GOV_MAX_OPEN_PER_PROPOSER open proposals per address, and the fee is burned in full
+    let supply = s.chain.total_supply();
+    for i in 0..crate::blockchain::gov::GOV_MAX_OPEN_PER_PROPOSER as u64 {
+        s.propose(&v[0], fee_param(i)).unwrap();
     }
-    assert!(s.propose(&v[0], fee_param(99)).is_err(), "too many open proposals");
+    assert_eq!(s.chain.total_supply(), supply - 2 * 10, "proposal fees are burned, not paid to the producer");
+    let e = s.propose(&v[0], fee_param(98)).unwrap_err().to_string();
+    assert!(e.contains("per address"), "{}", e);
+    assert!(s.propose(&v[1], fee_param(98)).is_ok(), "another address may still propose");
     // the maximum fees still leave the chain usable: a vote costs at most min_fee + 0.01 RJC per byte
     let worst = (1_000_000_000u64 + 1_000_000 * 5_000) as f64 / 1e8;
     assert!(worst < 100.0, "worst-case fee {} RJC", worst);
+}
+
+#[test]
+fn gov_open_limits_and_a_slot_frees_when_a_vote_ends() {
+    use crate::blockchain::gov::{GOV_MAX_OPEN, GOV_MAX_OPEN_PER_PROPOSER};
+    // 9 stakers: 8 of them fill all GOV_MAX_OPEN slots, the 9th is refused by the global limit
+    let mut s = setup_cfg(true, 9, false, |g| {
+        let vals: Vec<Address> = g.authorities.iter().map(|a| public_key_to_address(&a.0)).collect();
+        for v in vals { g.allocations.push(Allocation { address: v, amount: 1_000_000 }); }
+        g.staking.as_mut().unwrap().gov = Some(GovConfig { voting_secs: 100, quorum_pct: 40, param_delay_secs: 50, upgrade_delay_secs: 30 });
+    });
+    let v = s.vals.clone_keys();
+    let per = GOV_MAX_OPEN_PER_PROPOSER;
+    let mut first = None;
+    for i in 0..GOV_MAX_OPEN as usize {
+        let id = s.propose(&v[i / per], fee_param(i as u64)).unwrap();
+        first.get_or_insert(id);
+    }
+    assert_eq!(s.chain.x.gov_open, Some(GOV_MAX_OPEN));
+    let e = s.propose(&v[8], fee_param(99)).unwrap_err().to_string();
+    assert!(e.contains("Too many open proposals"), "{}", e);
+    // once the votes have ended, the proposer may propose again
+    let end = s.chain.x.gov[&first.unwrap()].end;
+    s.block_from(end + 1, vec![]).unwrap();
+    assert!(s.propose(&v[0], fee_param(100)).is_ok());
+    // a node that replays the blocks reaches the same state
+    let again = Blockchain::replay(s.chain.genesis.clone(), s.chain.blocks[1..].to_vec()).unwrap();
+    assert_eq!(again.x.gov, s.chain.x.gov);
+    assert_eq!(again.latest_block().hash, s.chain.latest_block().hash);
 }
 
 #[test]

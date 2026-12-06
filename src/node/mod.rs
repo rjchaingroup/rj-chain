@@ -627,7 +627,7 @@ mod tests {
             authorities: vec![PubKey(v.public_key.clone())], record_writers: vec![], allocations: vec![], message: String::new(), vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
             staking: Some(StakingConfig {
                 genesis_stakes: vec![GenesisStake { public_key: PubKey(v.public_key.clone()), amount: 1000, randao_commit: Some(commit(&v.secret_key, 0)) }],
-                min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true, emission_total: 0, gov: None
+                min_stake: 1, max_validators: 5, unbonding_secs: 10, era_blocks: 100, slash_pct: 50, reporter_pct: 10, block_reward: 0, randao: true, emission_total: 0, emission_years: 0, gov: None
             }),
         };
         let mut node = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), v.clone());
