@@ -22,6 +22,11 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    # major versions (axum 0.8, sha2 0.11, getrandom 0.4, tower-http 0.7 …) change APIs and break
+    # the build – those are upgraded by hand, together for the main crate and /fuzz
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       crates:
         update-types:

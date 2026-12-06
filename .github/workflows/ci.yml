@@ -177,13 +177,15 @@ jobs:
           $srv = Start-Process python -ArgumentList '-m','http.server','8799','--bind','127.0.0.1' -WorkingDirectory site -PassThru -WindowStyle Hidden
           Start-Sleep 3
           irm http://127.0.0.1:8799/install.ps1 | iex
-          Start-Sleep 5
           Get-ScheduledTask -TaskName "RJ Chain Node" | Format-List TaskName,State
-          $p = Get-Process rj-chain
+          # the scheduled task starts the node asynchronously – wait up to 60 s instead of a fixed 5 s
+          $p = $null
+          for ($i = 0; $i -lt 60 -and -not $p; $i++) { Start-Sleep 1; $p = Get-Process rj-chain -ErrorAction SilentlyContinue }
+          if (-not $p) { throw "node did not start within 60 s" }
           $p | Format-Table Id,PriorityClass,WorkingSet64
           if ($p.PriorityClass -ne 'BelowNormal') { throw "node not at below-normal priority" }
           $env:RJ_UNINSTALL = "1"; irm http://127.0.0.1:8799/install.ps1 | iex; $env:RJ_UNINSTALL = $null
-          Start-Sleep 3
+          for ($i = 0; $i -lt 30 -and (Get-Process rj-chain -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
           if (Get-Process rj-chain -ErrorAction SilentlyContinue) { throw "node still running after uninstall" }
           if (Get-ScheduledTask -TaskName "RJ Chain Node" -ErrorAction SilentlyContinue) { throw "task still registered" }
           Stop-Process -Id $srv.Id -Force
