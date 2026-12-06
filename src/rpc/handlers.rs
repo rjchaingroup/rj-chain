@@ -687,19 +687,28 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "verifyChain" => {
             // A full replay is expensive and runs under the node lock: compute it at most once per head
             // block, otherwise any client could keep the node busy by calling this repeatedly (DoS).
-            static VERIFY_CACHE: Mutex<Option<(String, Value)>> = Mutex::new(None);
+            // FIX 2026-12-06: a new head alone is not enough – anyone can make blocks (faucet, cheap
+            // transfers) and then force a full replay each time. At most one replay per
+            // VERIFY_MIN_SECS; in between the last result is returned with its age.
+            const VERIFY_MIN_SECS: i64 = 600;
+            static VERIFY_CACHE: Mutex<Option<(String, Value, i64)>> = Mutex::new(None);
             let head = n.chain.latest_block().hash.to_hex();
+            let now = chrono::Utc::now().timestamp();
             let mut c = VERIFY_CACHE.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some((h, v)) = c.as_ref() {
-                if *h == head {
-                    return RpcResponse::success(id, v.clone());
+            if let Some((h, v, at)) = c.as_ref() {
+                if *h == head || now - *at < VERIFY_MIN_SECS {
+                    let mut v = v.clone();
+                    v["checkedSecsAgo"] = json!(now - *at);
+                    return RpcResponse::success(id, v);
                 }
             }
             let v = match n.chain.verify_all() {
                 Ok(h) => json!({ "valid": true, "verifiedHeight": h, "headHash": head }),
                 Err(e) => json!({ "valid": false, "error": e.to_string() }),
             };
-            *c = Some((head, v.clone()));
+            *c = Some((head, v.clone(), now));
+            let mut v = v;
+            v["checkedSecsAgo"] = json!(0);
             RpcResponse::success(id, v)
         }
         "submitRecord" => {

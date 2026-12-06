@@ -36,6 +36,27 @@ pub struct Peers {
     pulled: Mutex<std::collections::HashMap<String, u64>>,
     /// peers that answered 404 on /bin/blocks (older version) → JSON only
     no_bin: Mutex<std::collections::HashSet<String>>,
+    /// client for discovered peers: public addresses only (checked on every DNS lookup, so a
+    /// host name cannot be re-pointed to 127.0.0.1 / 169.254.169.254 after it was verified),
+    /// no redirects
+    public_client: reqwest::Client,
+}
+
+/// DNS resolver that drops every non-public address (FIX 2026-12-06: DNS rebinding / SSRF)
+struct PublicOnlyResolver;
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?
+                .filter(|a| discovery::allow_private() || discovery::is_global(a.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("{} has no public address", host).into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 impl Peers {
@@ -45,7 +66,13 @@ impl Peers {
     /// `own` = our public URL (--advertise), `path` = where the address book is kept
     pub fn with_discovery(seeds: Vec<String>, own: Option<String>, path: Option<std::path::PathBuf>) -> Self {
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("http client");
-        Peers { book: Mutex::new(discovery::PeerBook::new(seeds, own, path)), client, pulled: Mutex::new(Default::default()), no_bin: Mutex::new(Default::default()) }
+        let public_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
+            .build()
+            .expect("http client");
+        Peers { book: Mutex::new(discovery::PeerBook::new(seeds, own, path)), client, public_client, pulled: Mutex::new(Default::default()), no_bin: Mutex::new(Default::default()) }
     }
     fn book(&self) -> std::sync::MutexGuard<'_, discovery::PeerBook> {
         self.book.lock().unwrap_or_else(|p| p.into_inner())
@@ -62,9 +89,15 @@ impl Peers {
         b.seeds.is_empty() && b.known.is_empty() && b.own.is_empty()
     }
 
+    /// Seeds (--peer, chosen by the operator) may be anything, e.g. 127.0.0.1 in a local test
+    /// network; every peer we only learned from the network goes through `public_client`.
+    fn client_for(&self, peer: &str) -> &reqwest::Client {
+        if self.book().seeds.iter().any(|s| s == peer) { &self.client } else { &self.public_client }
+    }
+
     async fn call(&self, peer: &str, method: &str, params: Value) -> Result<Value, String> {
         let body = json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": 1 });
-        let mut resp = self.client.post(peer).json(&body).send().await.map_err(|e| e.to_string())?;
+        let mut resp = self.client_for(peer).post(peer).json(&body).send().await.map_err(|e| e.to_string())?;
         if resp.content_length().map_or(false, |n| n as usize > MAX_RESPONSE_BYTES) {
             return Err("Response too large".into());
         }
@@ -107,7 +140,7 @@ impl Peers {
 
     async fn blocks(&self, peer: &str, from: u64, limit: u64) -> Result<Vec<Block>, String> {
         if self.uses_bin(peer) {
-            let r = self.client.get(Self::bin_url(peer)).query(&[("from", from), ("limit", limit)]).send().await.map_err(|e| e.to_string())?;
+            let r = self.client_for(peer).get(Self::bin_url(peer)).query(&[("from", from), ("limit", limit)]).send().await.map_err(|e| e.to_string())?;
             if r.status() == reqwest::StatusCode::NOT_FOUND {
                 self.mark_no_bin(peer);
             } else if !r.status().is_success() {
@@ -125,7 +158,7 @@ impl Peers {
     pub async fn submit_blocks(&self, peer: &str, blocks: &[Block]) -> Result<Value, String> {
         if self.uses_bin(peer) {
             let body = crate::storage::encode_blocks(blocks).map_err(|e| e.to_string())?;
-            let r = self.client.post(Self::bin_url(peer)).header("content-type", "application/octet-stream").body(body).send().await.map_err(|e| e.to_string())?;
+            let r = self.client_for(peer).post(Self::bin_url(peer)).header("content-type", "application/octet-stream").body(body).send().await.map_err(|e| e.to_string())?;
             let status = r.status();
             if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
                 self.mark_no_bin(peer);
@@ -722,5 +755,26 @@ mod tests {
         let v = receive_blocks(&d, blocks.clone()).unwrap();
         assert_eq!(v["height"], 3);
         assert_eq!(lock(&d).chain.latest_block().hash, blocks[2].hash);
+    }
+
+    #[tokio::test]
+    async fn discovered_peers_cannot_reach_private_addresses() {
+        // a local listener that must never be reached through the discovered-peer client
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let peers = Peers::new(vec![format!("http://127.0.0.1:{}", port)]);
+        let seed = format!("http://127.0.0.1:{}", port);
+        // the seed (set by the operator) uses the normal client …
+        assert!(std::ptr::eq(peers.client_for(&seed), &peers.client));
+        // … a discovered host name that resolves to 127.0.0.1 is refused at DNS level
+        let found = format!("http://localhost:{}", port);
+        assert!(std::ptr::eq(peers.client_for(&found), &peers.public_client));
+        if !discovery::allow_private() {
+            // refused at once by the resolver (a real connection to the silent listener would hang
+            // until the 5 s timeout)
+            let t = std::time::Instant::now();
+            assert!(peers.call(&found, "getChainInfo", json!({})).await.is_err());
+            assert!(t.elapsed() < std::time::Duration::from_secs(2), "refused by DNS, not by timeout");
+        }
     }
 }
