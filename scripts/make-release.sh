@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-NET=rj-testnet-2
+NET=${NET:-rj-testnet-2}   # NET=rj-testnet-3 scripts/make-release.sh after the genesis ceremony
 BASE="${BASE:-https://rjchain.pw/dl}"; BASE="${BASE%/}"
 rm -rf dist && mkdir -p dist/$NET
 declare -A SHA

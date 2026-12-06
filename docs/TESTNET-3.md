@@ -8,7 +8,7 @@ real testnet-2 data).
 ## Before the launch (checklist)
 
 - [ ] Owner OK for the launch date
-- [ ] Code review of branch `testnet-3`, merge to `main`, tag v0.7.0
+- [x] Code review of branch `testnet-3`, merge to `main`, tag v0.7.0 (security fixes of 6 Dec 2026 → v0.7.1)
 - [ ] CI green (tests on Linux/Windows/macOS, cargo audit, robustness + fuzz)
 - [ ] 4th validator on an independent machine/provider (with 4, one may fail or cheat)
 - [x] Total supply decided (27.11.2026): **hard cap 1,000,000,000 RJC** (`units::MAX_SUPPLY`).
