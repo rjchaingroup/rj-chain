@@ -82,6 +82,8 @@ fn load_signed_slot(store: &Store, chain: &Blockchain, me: &[u8]) -> i64 {
 }
 
 pub const MAX_OUTBOX: usize = 2_000;
+/// After this many rejected votes in one submitVotes call the rest is not checked (DoS guard)
+pub const MAX_BAD_VOTES_PER_CALL: usize = 8;
 
 impl Node {
     /// Lädt Genesis, Schlüssel und alle Blöcke aus dem Datenordner und prüft die gesamte Kette
@@ -481,6 +483,13 @@ impl Node {
     pub fn receive_votes(&mut self, votes: Vec<Vote>, now_ms: i64) -> (usize, usize) {
         let (mut ok, mut bad, mut fresh) = (0, 0, vec![]);
         for v in votes.into_iter().take(finality::MAX_VOTES_PER_CALL) {
+            // FIX 2026-12-06: validator keys are public, so anyone can send up to 512 votes "from a
+            // validator" with a bad signature, each costing a full ML-DSA check under the node lock.
+            // Honest peers send at most a handful of rejected votes (clock skew, a double vote).
+            if bad >= MAX_BAD_VOTES_PER_CALL {
+                bad += 1;
+                continue;
+            }
             match self.finality.add_vote(v.clone(), &self.chain.genesis, now_ms) {
                 Ok(true) => {
                     ok += 1;
@@ -557,6 +566,38 @@ mod tests {
         let mut b = Transaction::new("t", alice_addr, [5u8; 32], 600, 1, 1);
         b.sign(&alice).unwrap();
         assert!(node2.submit_transaction(b).is_err(), "1202 > 1000 balance");
+    }
+
+    #[test]
+    fn test_forged_votes_stop_being_checked() {
+        use crate::consensus::finality::{Checkpoint, Vote};
+        let auth = KeyPair::generate();
+        let auth2 = KeyPair::generate();
+        let cfg = GenesisConfig {
+            decimals: 8, block_time: 1, min_fee: 0, token_create_fee: 1000, staking: None, vesting: vec![], fee_per_byte: 0, fee_burn_pct: 0, state_root: false,
+            chain_id: "t".into(), timestamp: 1, authorities: vec![PubKey(auth.public_key.clone()), PubKey(auth2.public_key.clone())], record_writers: vec![],
+            allocations: vec![], message: String::new(),
+        };
+        let mut node = Node::in_memory(Blockchain::from_genesis(cfg).unwrap(), auth.clone());
+        let g = node.chain.blocks[0].hash;
+        let src = Checkpoint { height: 0, hash: g, epoch: 0 };
+        let tgt = |i: u8| Checkpoint { height: 1, hash: crate::Hash::new([i; 64]), epoch: 1 };
+        // a real validator key with a garbage signature: costs a full check each time
+        let forged = |i: u8| Vote { source: src, target: tgt(i), validator: auth.public_key.clone(), signature: vec![7u8; 2420] };
+        let good = Vote::sign(&auth, &g, src, tgt(250)).unwrap();
+        let now = 1_000 * 3; // inside epoch 0/1
+        // honest vote first: accepted
+        let (ok, _) = node.receive_votes(vec![good.clone()], now);
+        assert_eq!(ok, 1);
+        // after MAX_BAD_VOTES_PER_CALL rejected votes the rest of the call is not checked at all
+        let mut many: Vec<Vote> = (0..20).map(forged).collect();
+        // a valid vote of the second validator (same link, no conflict) behind the forged ones …
+        let good2 = Vote::sign(&auth2, &g, src, tgt(250)).unwrap();
+        many.push(good2.clone());
+        let (ok, bad) = node.receive_votes(many, now);
+        assert_eq!((ok, bad), (0, 21), "checking stopped after {} bad votes", MAX_BAD_VOTES_PER_CALL);
+        // … is accepted when it comes on its own
+        assert_eq!(node.receive_votes(vec![good2], now).0, 1);
     }
 
     #[test]
