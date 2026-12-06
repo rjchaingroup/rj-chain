@@ -14,9 +14,9 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: "cargo"
-    directories:
-      - "/"
-      - "/fuzz"
+    # only the main crate: /fuzz has no own dependencies besides libfuzzer-sys and the main
+    # crate itself, and checking it there made Dependabot propose the main crate's updates twice
+    directory: "/"
     schedule:
       interval: "weekly"
     cooldown:
