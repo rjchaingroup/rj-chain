@@ -1,4 +1,4 @@
-# rj-testnet-3 – launch plan (NOT launched yet)
+# rj-testnet-3 – launch plan (launch: Sunday 21 Dec 2026, 20:00 CET / 19:00 UTC)
 
 testnet-3 needs a new genesis (proof of stake, HTLC and all new transaction types from block 0).
 rj-testnet-2 keeps running unchanged until the switch; its rules are untouched by this code
@@ -7,10 +7,15 @@ real testnet-2 data).
 
 ## Before the launch (checklist)
 
-- [ ] Owner OK for the launch date
-- [x] Code review of branch `testnet-3`, merge to `main`, tag v0.7.0 (security fixes of 6 Dec 2026 → v0.7.1)
+- [x] Owner OK for the launch date (12.12.2026: Sunday 21 Dec 2026)
+- [x] Code review of branch `testnet-3`, merge to `main`, tag v0.7.0 (security fixes of 6 Dec 2026 → v0.7.1, blueprint + Host fix → v0.7.2)
+- [x] Rehearsal on the 3 real machines (12.12.2026, test genesis, v0.7.1): sync, transfers, finality on all 3,
+      validator restart (blocks continue, finality waits for the 3rd vote, catches up within seconds)
+- [x] Release build dry run v0.7.2 (Linux x86_64/aarch64 musl, Windows) with `scripts/make-release.sh`
 - [ ] CI green (tests on Linux/Windows/macOS, cargo audit, robustness + fuzz)
-- [ ] 4th validator on an independent machine/provider (with 4, one may fail or cheat)
+- [ ] 4th validator on an independent machine/provider (with 4, one may fail or cheat).
+      Launch goes ahead with 3 (data centre ×2 + home PC): if one is offline, blocks continue but
+      nothing new is finalized until it is back – acceptable for a testnet, said openly in the announcement
 - [x] Total supply decided (27.11.2026): **hard cap 1,000,000,000 RJC** (`units::MAX_SUPPLY`).
       Genesis allocations + genesis stakes + all block rewards can never exceed it; a genesis
       above the cap is refused, block rewards stop at the cap. Shown as `maxSupply` in getChainInfo.
@@ -19,6 +24,38 @@ real testnet-2 data).
       block time 1–5 s, `--pos-stake` per validator, `--min-stake`, `--max-validators`,
       `--era-blocks`, `--unbonding-secs`, faucet allocation
 - [ ] rj-watch running against all validators, alerts to a channel the owner reads
+
+## Launch day (Sunday 21 Dec 2026)
+
+Validators: hub server (public seed rjchain.pw), validator-2 (second data-centre machine, pull only,
+no open port), home PC (pull only). Every node that others reach by a name must have that name in
+`RJ_CHAIN_HOSTS` (otherwise HTTP 403 "host not allowed" → votes never arrive → no finality; found in
+the rehearsal). Since v0.7.2 the fixed IP given to `--rpc` is allowed automatically.
+
+| Time (CET) | Step |
+|---|---|
+| 18:00 | CI green on the release commit; tag `v0.7.2`; binaries for all 3 machines in place (`rj-chain --version`) |
+| 18:15 | `keygen` on each validator machine → collect only the three `validator.pub` files |
+| 18:30 | `genesis` (parameters below) → `networks/rj-testnet-3/{genesis.json,genesis.hash,peers.txt}`, commit |
+| 18:45 | `join --expect-hash` on all 3; testnet-2 node data + binary archived (rollback) |
+| 19:00 | Start: hub first (seed), then validator-2, then PC; first transfer from the faucet wallet |
+| 19:15 | Check on all 3: same height + hash, `getFinality` finalized height rising, rj-watch no alerts |
+| 19:30 | `NET=rj-testnet-3 scripts/make-release.sh` → upload `dist/` to rjchain.pw/dl, GitHub release v0.7.2; test the one-line install on a fresh machine |
+| 19:45 | White Paper v0.6 live at /whitepaper; README "testnet-3 is live" |
+| 20:00 | Announcements (`{START}`, `{GENESIS}` filled in) |
+
+Genesis parameters (decided 06.12.2026):
+
+```bash
+rj-chain genesis --chain-id rj-testnet-3 --block-time 2 \
+  --validator-pub hub.pub --validator-pub v2.pub --validator-pub pc.pub \
+  --pos-stake 1000000 --min-stake 10000 --max-validators 50 --era-blocks 1000 --unbonding-secs 604800 \
+  --emission 300000000 --emission-years 3 \
+  --alloc RJ<faucet>:50000000 --out networks/rj-testnet-3/genesis.json
+```
+
+Abort rule: if the network is not finalizing by 19:45, the launch is postponed, testnet-2 stays the
+public network (nothing was switched yet), announcements are not posted.
 
 ## Ceremony (keys never leave their machines)
 
