@@ -134,7 +134,7 @@ RPC listens on `127.0.0.1` by default. To serve it publicly, put a reverse proxy
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RJ_CHAIN_HOSTS` | – | public host names allowed in the `Host` header, e.g. `testnet.example.org` (DNS-rebinding protection) |
+| `RJ_CHAIN_HOSTS` | – | public host names allowed in the `Host` header, e.g. `testnet.example.org` (DNS-rebinding protection). The fixed IP given to `--rpc` (e.g. a private network address) is always allowed |
 | `RJ_TRUST_PROXY` | off | `1` = take the client IP from `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
 | `RJ_RPC_RATE` | `20` | requests per second per IP (`0` = off) |
 | `RJ_RPC_BURST` | `100` | short burst per IP |

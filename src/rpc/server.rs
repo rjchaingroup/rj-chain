@@ -26,6 +26,7 @@ const PQ_JS: &str = include_str!("../../web/vendor/pq.min.js");
 /// Bitcoin Quantum Risk Checker + post-quantum report (static pages, built by tools/quantum-checker)
 const QUANTUM_CHECKER_HTML: &str = include_str!("../../web/quantum-checker.html");
 const QUANTUM_REPORT_HTML: &str = include_str!("../../web/quantum-report.html");
+const BLUEPRINT_HTML: &str = include_str!("../../web/blueprint.html");
 /// Bitcoin address derivation from an extended PUBLIC key (@scure/bip32 + btc-signer, MIT), used by the checker
 const BTC_DERIVE_JS: &str = include_str!("../../web/vendor/rj-btc-derive.js");
 
@@ -184,12 +185,18 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/quantum-report", get(quantum_report))
         .route("/btc-derive.js", get(btc_derive_js))
         .route("/whitepaper", get(|h: HeaderMap| async move { download(h, "RJ-Chain-Whitepaper.pdf".into()).await }))
+        .route("/blueprint", get(blueprint))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
         .with_state(AppState { node, limiter: limiter.clone(), hub });
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    if let Ok(local) = listener.local_addr() {
+        if !local.ip().is_unspecified() && !local.ip().is_loopback() {
+            let _ = BIND_IP.set(local.ip());
+        }
+    }
     println!("🌐 RPC + Explorer: http://{}  (WebSocket: ws://{}/ws)", addr, addr);
     if limiter.rate > 0.0 {
         println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP from proxy header" } else { "" });
@@ -197,12 +204,20 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
 
+/// IP from --rpc when it is a fixed, non-loopback address (set once at start)
+static BIND_IP: std::sync::OnceLock<IpAddr> = std::sync::OnceLock::new();
+
 /// Schutz gegen DNS-Rebinding: fremde Webseiten dürfen den lokalen Node nicht ansprechen.
 /// Erlaubt sind nur Host-Namen, die direkt auf diesen Rechner zeigen (oder per RJ_CHAIN_HOSTS freigegeben sind).
 pub(super) fn host_allowed(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else { return true };
     let name = if host.starts_with('[') { host.split(']').next().unwrap_or("").trim_start_matches('[') } else { host.split(':').next().unwrap_or("") };
     if matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    // The fixed IP this node listens on (e.g. a private network address other validators use).
+    // A literal IP cannot be rebound by DNS, so this keeps the protection intact.
+    if BIND_IP.get().is_some_and(|ip| name.parse::<IpAddr>().is_ok_and(|n| n == *ip)) {
         return true;
     }
     std::env::var("RJ_CHAIN_HOSTS").map(|v| v.split(',').any(|h| h.trim().eq_ignore_ascii_case(name))).unwrap_or(false)
@@ -254,6 +269,7 @@ async fn download(headers: HeaderMap, rel: String) -> Response {
         "zip" => "application/zip",
         "json" => "application/json",
         "gz" => "application/gzip",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
     let name = if rel.ends_with("SHA256SUMS") { "text/plain; charset=utf-8" } else { ct };
@@ -290,6 +306,10 @@ async fn quantum_checker(headers: HeaderMap) -> Response {
 
 async fn quantum_report(headers: HeaderMap) -> Response {
     static_page(&headers, QUANTUM_REPORT_HTML, "'none'")
+}
+
+async fn blueprint(headers: HeaderMap) -> Response {
+    static_page(&headers, BLUEPRINT_HTML, "'none'")
 }
 
 async fn btc_derive_js(headers: HeaderMap) -> Response {
