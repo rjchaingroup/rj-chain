@@ -23,6 +23,7 @@ const PQ_JS: &str = include_str!("../../web/vendor/pq.min.js");
 /// Bitcoin Quantum Risk Checker + post-quantum report (static pages, built by tools/quantum-checker)
 const QUANTUM_CHECKER_HTML: &str = include_str!("../../web/quantum-checker.html");
 const QUANTUM_REPORT_HTML: &str = include_str!("../../web/quantum-report.html");
+const BLUEPRINT_HTML: &str = include_str!("../../web/blueprint.html");
 /// Bitcoin address derivation from an extended PUBLIC key (@scure/bip32 + btc-signer, MIT), used by the checker
 const BTC_DERIVE_JS: &str = include_str!("../../web/vendor/rj-btc-derive.js");
 
@@ -138,6 +139,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/pq.js", get(pq_js))
         .route("/quantum-checker", get(quantum_checker))
         .route("/quantum-report", get(quantum_report))
+        .route("/blueprint", get(blueprint))
         .route("/btc-derive.js", get(btc_derive_js))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
@@ -247,6 +249,10 @@ async fn quantum_checker(headers: HeaderMap) -> Response {
 
 async fn quantum_report(headers: HeaderMap) -> Response {
     static_page(&headers, QUANTUM_REPORT_HTML, "'none'")
+}
+
+async fn blueprint(headers: HeaderMap) -> Response {
+    static_page(&headers, BLUEPRINT_HTML, "'none'")
 }
 
 async fn btc_derive_js(headers: HeaderMap) -> Response {

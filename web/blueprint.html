@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RJ Chain blueprint</title>
+<style>
+:root{color-scheme:dark;--bg:#03050a;--bg2:#0a1220;--line:#16243a;--ink:#e6f1ff;--dim:#9fb0c4;--cyan:#00f0ff;--em:#00ffa3;--red:#ff2a5f;--amber:#ffb703}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(34px,5.4vw,56px);font-weight:700}
+h2{font-size:clamp(26px,3.4vw,38px);font-weight:700}
+h3{font-size:19px;font-weight:700}
+p{margin:0 0 1em;max-width:68ch}
+a{color:var(--cyan)}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1200px;margin:0 auto}
+.alt{background:var(--bg2)}
+nav{position:sticky;top:0;z-index:5;background:rgba(3,5,10,.92);border-bottom:1px solid var(--line)}
+nav .in{display:flex;gap:18px;align-items:center;padding:12px max(5vw,16px);overflow-x:auto}
+nav b{font-family:"Space Grotesk";color:var(--cyan);flex:none;margin-right:6px}
+nav a{color:var(--dim);text-decoration:none;font-size:14px;flex:none;padding:8px 0}
+nav a:hover,nav a:focus-visible{color:var(--ink)}
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center}
+.lead{font-size:clamp(17px,1.6vw,20px);color:var(--dim)}
+.note{font-size:13px;color:var(--dim)}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin:22px 0 10px}
+.btn{display:inline-flex;align-items:center;min-height:46px;padding:0 20px;border-radius:10px;font-weight:600;text-decoration:none}
+.btn.p{background:var(--em);color:#03140d}.btn.s{border:1px solid var(--cyan);color:var(--cyan)}
+.btn:focus-visible,nav a:focus-visible,button:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+svg{display:block;max-width:100%;height:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:22px;margin-top:26px}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:22px}
+.alt .card{background:#050a14}
+.card p{color:var(--dim);margin:0}
+.big{font-family:"Space Grotesk";font-size:clamp(30px,3.6vw,44px);font-weight:700;color:var(--cyan);line-height:1}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:0;margin-top:26px;border-top:1px solid var(--line)}
+.figs div{padding:20px 18px 20px 0;border-bottom:1px solid var(--line)}
+.figs span{display:block;color:var(--dim);font-size:14px;margin-top:6px}
+.status{display:grid;gap:10px;margin-top:22px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.tag{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px;white-space:nowrap}
+.LIVE{background:rgba(0,255,163,.14);color:var(--em)}.T3{background:rgba(0,240,255,.12);color:var(--cyan)}.PL{background:rgba(255,183,3,.14);color:var(--amber)}
+.bars{display:grid;gap:12px;margin-top:22px}
+.bar{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);gap:14px;align-items:center}
+.bar .t{font-size:15px}.bar .t small{display:block;color:var(--dim);font-size:13px}
+.track{height:26px;background:#0c1626;border-radius:6px;overflow:hidden}
+.fill{height:100%;display:flex;align-items:center;padding-left:8px;font-size:13px;font-weight:600;color:#03140d;background:var(--cyan);white-space:nowrap}
+.fill.k{background:var(--em)}.fill.i{background:#6aa8ff}
+.steps{display:grid;gap:0;margin-top:24px;counter-reset:s}
+.step{display:grid;grid-template-columns:44px minmax(0,1fr);gap:16px;padding-bottom:22px;position:relative}
+.step:before{content:"";position:absolute;left:21px;top:44px;bottom:0;width:2px;background:var(--line)}
+.step:last-child:before{display:none}
+.dot{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-family:"Space Grotesk";font-weight:700;border:2px solid var(--line);color:var(--dim);background:var(--bg)}
+.done .dot{background:var(--em);border-color:var(--em);color:#03140d}
+.next .dot{border-color:var(--cyan);color:var(--cyan)}
+.step p{color:var(--dim);margin:.2em 0 0}
+.gate{display:inline-block;margin-top:8px;font-size:13px;color:var(--amber)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;margin-top:22px;font-size:15px}
+th,td{text-align:left;padding:12px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:14px}
+tr.us td{color:var(--em)}
+pre{background:#050a14;border:1px solid var(--line);border-radius:10px;padding:16px;overflow-x:auto;font-size:14px;margin:0}
+.code{position:relative;margin-top:12px}
+.code button{position:absolute;top:8px;right:8px;min-height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);font:600 13px Inter,sans-serif;cursor:pointer}
+footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
+@media(max-width:820px){.hero{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--dim)}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<nav><div class="in"><a href="/" style="color:var(--cyan);font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:16px">RJ Chain</a><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#status">Status</a><a href="#tokenomics">Tokenomics</a><a href="#roadmap">Roadmap</a><a href="#compare">Compare</a><a href="#risks">Risks</a><a href="#join">Join</a><a href="/whitepaper">White Paper</a></div></nav>
+
+<header class="band">
+ <div class="in hero">
+  <div>
+   <h1>A blockchain built to stay secure after quantum computers arrive</h1>
+   <p class="lead">RJ Chain is a layer-1 blockchain where every signature uses ML-DSA, the post-quantum standard NIST FIPS 204, from block 0. Proof of stake with finality, native tokens, DEX, multisig and atomic swaps, and a hard cap of 1,000,000,000 RJC.</p>
+   <div class="cta"><a class="btn p" href="#join">Run a node or become a validator</a><a class="btn s" href="https://rjchain.pw">Open the explorer</a></div>
+   <p class="note">Blueprint based on White Paper v0.6 (6 December 2026). Public test network, not yet mainnet. Values marked as proposal may change.</p>
+  </div>
+  <svg viewBox="0 0 520 420" role="img" aria-label="Illustration: a chain of blocks protected by a lattice shield, while a classical elliptic-curve lock breaks under a quantum computer">
+   <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f0ff"/><stop offset="1" stop-color="#00ffa3"/></linearGradient>
+    <linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0d1b2e"/><stop offset="1" stop-color="#060c16"/></linearGradient>
+   </defs>
+   <circle cx="300" cy="200" r="190" fill="#06101d"/>
+   <g stroke="#123049" stroke-width="1">
+    <path d="M120 60 L480 60 M120 110 L480 110 M120 160 L480 160 M120 210 L480 210 M120 260 L480 260 M120 310 L480 310 M120 360 L480 360"/>
+    <path d="M150 40 L150 380 M210 40 L210 380 M270 40 L270 380 M330 40 L330 380 M390 40 L390 380 M450 40 L450 380"/>
+   </g>
+   <g>
+    <rect x="70" y="250" width="110" height="80" rx="12" fill="url(#g2)" stroke="#00f0ff" stroke-width="2"/>
+    <rect x="205" y="250" width="110" height="80" rx="12" fill="url(#g2)" stroke="#00f0ff" stroke-width="2"/>
+    <rect x="340" y="250" width="110" height="80" rx="12" fill="url(#g2)" stroke="#00ffa3" stroke-width="2.5"/>
+    <path d="M180 290 H205 M315 290 H340" stroke="#00f0ff" stroke-width="4" stroke-linecap="round"/>
+    <text x="125" y="285" fill="#9fb0c4" font-family="Inter" font-size="13" text-anchor="middle">Block 1</text>
+    <text x="260" y="285" fill="#9fb0c4" font-family="Inter" font-size="13" text-anchor="middle">Block 2</text>
+    <text x="395" y="285" fill="#9fb0c4" font-family="Inter" font-size="13" text-anchor="middle">Final</text>
+    <text x="125" y="308" fill="#00f0ff" font-family="Space Grotesk" font-size="13" text-anchor="middle">ML-DSA</text>
+    <text x="260" y="308" fill="#00f0ff" font-family="Space Grotesk" font-size="13" text-anchor="middle">ML-DSA</text>
+    <text x="395" y="308" fill="#00ffa3" font-family="Space Grotesk" font-size="13" text-anchor="middle">&gt;2/3 stake</text>
+   </g>
+   <g transform="translate(260 72)">
+    <path d="M0 0 L80 28 V92 C80 140 46 172 0 192 C-46 172 -80 140 -80 92 V28 Z" fill="rgba(0,240,255,.08)" stroke="url(#g1)" stroke-width="3"/>
+    <g stroke="#00f0ff" stroke-width="1.6" fill="#03050a">
+     <path d="M-40 60 L0 40 L40 60 L0 80 Z M-40 60 L-40 105 L0 125 L0 80 M40 60 L40 105 L0 125" fill="none"/>
+     <circle cx="-40" cy="60" r="4"/><circle cx="0" cy="40" r="4"/><circle cx="40" cy="60" r="4"/><circle cx="0" cy="80" r="4"/><circle cx="-40" cy="105" r="4"/><circle cx="40" cy="105" r="4"/><circle cx="0" cy="125" r="4"/>
+    </g>
+    <text x="0" y="160" fill="#e6f1ff" font-family="Space Grotesk" font-size="14" font-weight="700" text-anchor="middle">Lattice-based</text>
+   </g>
+   <g transform="translate(70 70)">
+    <rect x="-34" y="26" width="68" height="54" rx="8" fill="#1a0b12" stroke="#ff2a5f" stroke-width="2"/>
+    <path d="M-20 26 V10 C-20 -12 20 -12 20 10 V14" fill="none" stroke="#ff2a5f" stroke-width="5" stroke-linecap="round"/>
+    <path d="M-8 40 L4 52 L-4 58 L8 70" stroke="#ff2a5f" stroke-width="2.5" fill="none"/>
+    <text x="0" y="104" fill="#ff2a5f" font-family="Inter" font-size="12.5" text-anchor="middle">ECDSA: breakable</text>
+    <text x="0" y="121" fill="#ff2a5f" font-family="Inter" font-size="12.5" text-anchor="middle">by Shor's algorithm</text>
+   </g>
+  </svg>
+ </div>
+</header>
+
+<section class="band alt" id="problem">
+ <div class="in">
+  <h2>Today's blockchains are protected by math a quantum computer can break</h2>
+  <p>Most value on public blockchains is secured by elliptic-curve signatures (ECDSA, Schnorr, Ed25519). A large, error-corrected quantum computer running Shor's algorithm could derive a private key from a public key, and every account that has ever sent a transaction has revealed its public key. No one can give a date for such a machine, but NIST standardised post-quantum signatures in 2024 because moving large systems takes many years.</p>
+  <div class="grid">
+   <div class="card"><h3>Migration risk</h3><p>Existing chains must move huge numbers of accounts to new signatures. Coins whose owners do not act in time stay exposed.</p></div>
+   <div class="card"><h3>Long-lived records</h3><p>Titles, attestations, archives and long locks are only as strong as the signature scheme that produced them.</p></div>
+   <div class="card"><h3>Contract complexity</h3><p>A large share of historic losses came from smart-contract and bridge bugs, not from broken base-layer cryptography.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="solution">
+ <div class="in">
+  <h2>RJ Chain starts post-quantum instead of migrating later</h2>
+  <p>A new chain can begin with post-quantum signatures and never carry a classical signature path that must be retired later.</p>
+  <div class="grid">
+   <div class="card"><h3>Post-quantum by default</h3><p>Transactions, blocks and finality votes are signed with ML-DSA-44 (FIPS 204). Hashes use SHA-512.</p></div>
+   <div class="card"><h3>Proof of stake with finality</h3><p>Producers are chosen by stake and drawn unpredictably (RANDAO). Blocks backed by more than 2/3 of the stake become final and are never reverted. Double signing is slashed.</p></div>
+   <div class="card"><h3>Native features, no contract risk</h3><p>Tokens, a constant-product DEX, multisig wallets, atomic swaps (HTLC), memos and signed records are fixed, checked transaction types.</p></div>
+   <div class="card"><h3>Fixed supply</h3><p>At most 1,000,000,000 RJC can ever exist. Every node checks genesis balances, stakes and all block rewards against the cap.</p></div>
+  </div>
+  <div class="figs">
+   <div><div class="big">672 tx/s</div><span>1-second blocks, 3 validators on one machine (local test, not a network guarantee)</span></div>
+   <div><div class="big">2 s</div><span>Block time on testnet 3</span></div>
+   <div><div class="big">3.9 KB</div><span>Size of a transfer, mostly key and signature</span></div>
+   <div><div class="big">0</div><span>Mining: proof of stake runs on ordinary servers</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="status">
+ <div class="in">
+  <h2>What runs today, and what comes with testnet 3</h2>
+  <p>A public test network has been running since November 2026. Anyone can run an observer node on Linux, Windows or macOS.</p>
+  <div class="status" id="st"></div>
+ </div>
+</section>
+
+<section class="band" id="tokenomics">
+ <div class="in">
+  <h2>1 billion RJC, insiders locked on chain</h2>
+  <p>New RJC are created only as block rewards, up to the cap. Part of every fee and slashed stake is burned, so supply can shrink. Founder, team and investors together hold 45 %, all under vesting written into the genesis: locked coins cannot move, stake or vote. <span class="note">Allocation is a proposal.</span></p>
+  <div class="bars" id="alloc"></div>
+  <h3 style="margin-top:34px">Staking rewards: 300 M RJC over 3 years, then fees only</h3>
+  <div class="bars" id="emis"></div>
+  <p class="note" style="margin-top:12px">Each year pays 80 % of the year before. Rewards depend on stake, slashing and fees and are not a promise of any return.</p>
+ </div>
+</section>
+
+<section class="band alt" id="roadmap">
+ <div class="in">
+  <h2>Five phases, each opened only by a gate</h2>
+  <p>Dates are published per phase, not for the whole plan.</p>
+  <div class="steps" id="rm"></div>
+ </div>
+</section>
+
+<section class="band" id="compare">
+ <div class="in">
+  <h2>How RJ Chain differs</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Chain</th><th>Signatures</th><th>Difference</th></tr></thead>
+   <tbody id="cmp"></tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band alt" id="risks">
+ <div class="in">
+  <h2>Honest about the risks</h2>
+  <p>No external audit has been done yet; it is a gate before mainnet. These are the main risks and how they are handled.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Risk</th><th>Mitigation</th></tr></thead>
+   <tbody id="rk"></tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="join">
+ <div class="in">
+  <h2>Take part: run a node, become a validator, build</h2>
+  <div class="grid">
+   <div class="card"><h3>Run an observer node</h3><p>Verify every block yourself, without staking. One-line install on Linux and macOS, PowerShell on Windows. Instructions at <a href="https://rjchain.pw">rjchain.pw</a>.</p></div>
+   <div class="card"><h3>Become a validator</h3><p>Testnet 3 needs at least 4 independent validators with 99 % uptime over 4 weeks. Minimum stake 10,000 RJC, up to 50 active validators.</p></div>
+   <div class="card"><h3>Review the code</h3><p>Open source under the MIT licence, written in Rust: <a href="https://github.com/rjchaingroup/rj-chain">github.com/rjchaingroup/rj-chain</a>. Security reports are welcome.</p></div>
+  </div>
+  <div class="code"><button type="button" id="cp">Copy</button><pre id="cmd">curl -fsSL https://rjchain.pw/install.sh | sh</pre></div>
+  <p class="note" style="margin-top:8px">Read any install script before running it.</p>
+ </div>
+</section>
+
+<footer class="band">
+ <div class="in">
+  <p>RJ Chain Team · <a href="https://rjchain.pw">rjchain.pw</a> · Full details in the <a href="/whitepaper">RJ Chain White Paper</a>.</p>
+  <p>RJC is intended as a utility coin for fees and staking. No coins are offered for sale before a legal review (including MiCA in the EU) is complete. Test network coins have no value and will not be converted into mainnet coins. This page is a technical overview, not an offer, investment advice or legal advice.</p>
+ </div>
+</footer>
+
+<script>
+{
+const st=[["ML-DSA-44 signatures for transactions, blocks and votes","LIVE"],["BFT finality (Casper-FFG style)","LIVE"],["Tokens, memos, signed records, explorer and browser wallet","LIVE"],["Observer nodes with one-line install","LIVE"],["Proof of stake, unpredictable producers, delegation, slashing","T3"],["DEX, multisig wallets, atomic swaps (HTLC)","T3"],["Hard cap, vesting, staking emission, fee burn","T3"],["On-chain governance","T3"],["TRON bridge (wRJC), tested on Nile testnet only","PL"],["Light clients","PL"]];
+const lab={LIVE:"Live",T3:"Testnet 3",PL:"Planned"};
+document.getElementById('st').innerHTML=st.map(([a,b])=>`<div class="row"><span>${a}</span><span class="tag ${b}">${lab[b]}</span></div>`).join('');
+const al=[["Staking rewards","paid per block over 3 years",30,"k"],["Founder and core developer","1-year cliff, 5-year vesting",25,"i"],["Team","1-year cliff, 4-year vesting",10,"i"],["Investors","after legal review, 3-year vesting",10,"i"],["Ecosystem and grants","per published milestone",10,""],["Liquidity and exchanges","30 % at launch, rest over 24 months",6,""],["Community distribution","airdrops, locked 6 months",5,""],["Foundation reserve","multisig, 4 years",3,""],["Early validators and faucets","bootstrapping",1,""]];
+document.getElementById('alloc').innerHTML=al.map(([n,s,p,c])=>`<div class="bar"><div class="t">${n}<small>${s}</small></div><div class="track"><div class="fill ${c}" style="width:${Math.max(p/30*100,9)}%">${p} % · ${p*10} M</div></div></div>`).join('');
+const em=[["Year 1","336,621 RJC per day",122.95],["Year 2","269,297 RJC per day",98.36],["Year 3","215,437 RJC per day",78.69]];
+document.getElementById('emis').innerHTML=em.map(([n,s,v])=>`<div class="bar"><div class="t">${n}<small>${s}</small></div><div class="track"><div class="fill k" style="width:${v/122.95*100}%">${v} M RJC</div></div></div>`).join('');
+const rm=[["done","Testnets 1 and 2","Done, November 2026. Post-quantum signatures, BFT finality, tokens, records, explorer and wallet, observer nodes.","Gate passed: internal security review closed"],["next","Testnet 3","Next. Proof of stake, delegation, slashing, vesting, emission, fee burn, DEX, multisig, atomic swaps, governance.","Gate: at least 4 independent validators, 99 % uptime over 4 weeks, monitoring alerts live"],["","Audit and bridges","Independent external audit of node and bridge; bridges to TRON, then Ethereum, BNB Chain and Solana.","Gate: no open critical findings, MiCA legal review done, allocation and emission final"],["","Mainnet","New genesis with the final allocation; at least 10 independent validators on at least 3 hosting providers.","Gate: mainnet stable, bridges audited"],["","Ecosystem","Wallets, exchange listings, DEX liquidity, grants; research into light clients and signature aggregation.",""]];
+document.getElementById('rm').innerHTML=rm.map(([c,t,d,g],i)=>`<div class="step ${c}"><div class="dot">${i+1}</div><div><h3>${t}</h3><p>${d}</p>${g?`<span class="gate">${g}</span>`:''}</div></div>`).join('');
+const cm=[["Bitcoin","ECDSA, Schnorr","Largest network; post-quantum move under discussion, needs a soft fork and coin migration"],["Ethereum","ECDSA, BLS","General smart contracts; post-quantum migration on the research roadmap"],["Algorand","Ed25519","Uses Falcon for state proofs, not for account signatures"],["QRL","XMSS","Post-quantum since 2018, but keys sign a limited number of times and must track state"],["RJ Chain","ML-DSA-44 everywhere","Stateless standard post-quantum signatures from block 0, PoS with finality, native DEX, multisig and swaps without contracts"]];
+document.getElementById('cmp').innerHTML=cm.map(([a,b,c])=>`<tr class="${a==='RJ Chain'?'us':''}"><td>${a}</td><td>${b}</td><td>${c}</td></tr>`).join('');
+const rk=[["Few validators, run by the project","Recruit independent operators; mainnet only after the roadmap gates"],["Bugs in new code","Tests, fuzzing, internal review, external audit before mainnet"],["Larger signatures limit throughput","Binary formats, parallel verification, byte limit per block, research into aggregation"],["Weakness found in ML-DSA","NIST standard with years of public analysis; planned parameter upgrade path"],["Bridge hacks","Atomic swaps first; bridges only with threshold multisig and audit"],["45 % for insiders","Long vesting enforced on chain, published addresses, locked coins carry no votes"],["Low adoption","Clear use cases, grants, easy wallet and one-line node install"],["Regulatory change","Legal review before any sale, transparent design"]];
+document.getElementById('rk').innerHTML=rk.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+document.getElementById('cp').addEventListener('click',async e=>{try{await navigator.clipboard.writeText(document.getElementById('cmd').textContent);e.target.textContent='Copied'}catch(_){e.target.textContent='Select and copy'}});
+}
+</script>
+</body>
+</html>
