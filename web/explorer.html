@@ -910,7 +910,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         return;
       }
       view.innerHTML = '<div class="page-h"><h1>Faucet</h1><span class="chip green">free test RJC</span></div>' +
-        card('Get test RJC', '⛲', '<p class="dim small" style="margin-bottom:14px">' + rjc(f.amount) + ' per address, once every ' + Math.round(f.cooldownSeconds / 60) + ' min. Test RJC have no value and only exist on this test network. Remaining: ' + rjc(f.balance) + '.</p>' +
+        card('Get test RJC', '⛲', '<p class="dim small" style="margin-bottom:14px">' + rjc(f.amount) + ' per address, once every ' + (f.cooldownSeconds >= 7200 ? Math.round(f.cooldownSeconds / 3600) + ' hours' : Math.round(f.cooldownSeconds / 60) + ' min') + '. Test RJC have no value and only exist on this test network. Remaining: ' + rjc(f.balance) + '.</p>' +
         '<form class="search" id="fForm" autocomplete="off"><input class="inp" id="fAddr" placeholder="Your address (RJ…)" spellcheck="false" value="' + esc(pre || '') + '"><button class="btn go" id="fBtn" type="submit">Get test RJC</button></form>' +
         '<div class="err" id="fMsg"></div>' +
         '<div class="notice">No address yet? Create one in the <a href="#/wallet">browser wallet</a> or with the command-line wallet: <span class="mono">rj-cli new</span>.</div>');

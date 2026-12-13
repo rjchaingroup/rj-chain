@@ -75,6 +75,10 @@ struct GenesisArgs {
     /// Proof of stake: every validator starts with this stake in RJC (empty = proof of authority)
     #[arg(long)]
     pos_stake: Option<String>,
+    /// PoS: stake of each validator in the order of --validator-pub (one --stake per validator;
+    /// replaces --pos-stake for that genesis, which still switches proof of stake on)
+    #[arg(long)]
+    stake: Vec<String>,
     /// PoS: smallest stake that can become a validator (RJC)
     #[arg(long, default_value = "10000")]
     min_stake: String,
@@ -272,14 +276,22 @@ fn genesis_from(g: &GenesisArgs, validators: Vec<(PubKey, Option<rj_chain::Hash>
         Some(st) => {
             let amount = parse_rjc(st).ok_or("invalid --pos-stake")?;
             let min_stake = parse_rjc(&g.min_stake).ok_or("invalid --min-stake")?;
-            if amount < min_stake || g.max_validators == 0 || g.era_blocks == 0 || g.unbonding_secs < 0 {
+            let amounts: Vec<u64> = if g.stake.is_empty() {
+                vec![amount; validators.len()]
+            } else {
+                if g.stake.len() != validators.len() {
+                    return Err("--stake: give one value per --validator-pub, in the same order".into());
+                }
+                g.stake.iter().map(|x| parse_rjc(x).ok_or("invalid --stake")).collect::<Result<_, _>>()?
+            };
+            if amounts.iter().any(|a| *a < min_stake) || amount < min_stake || g.max_validators == 0 || g.era_blocks == 0 || g.unbonding_secs < 0 {
                 return Err("PoS: stake below --min-stake or invalid parameters".into());
             }
             if validators.iter().any(|v| v.1.is_none()) {
                 return Err("PoS: every validator.pub needs its RANDAO commitment (second line) – run `rj-chain keygen` with v0.7 or newer".into());
             }
             Some(rj_chain::blockchain::genesis::StakingConfig {
-                genesis_stakes: validators.iter().map(|v| rj_chain::blockchain::genesis::GenesisStake { public_key: v.0.clone(), amount, randao_commit: v.1 }).collect(),
+                genesis_stakes: validators.iter().zip(&amounts).map(|(v, a)| rj_chain::blockchain::genesis::GenesisStake { public_key: v.0.clone(), amount: *a, randao_commit: v.1 }).collect(),
                 min_stake,
                 max_validators: g.max_validators,
                 unbonding_secs: g.unbonding_secs,

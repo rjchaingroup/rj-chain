@@ -49,10 +49,19 @@ Genesis parameters (decided 06.12.2026):
 ```bash
 rj-chain genesis --chain-id rj-testnet-3 --block-time 2 \
   --validator-pub hub.pub --validator-pub v2.pub --validator-pub pc.pub \
-  --pos-stake 1000000 --min-stake 10000 --max-validators 50 --era-blocks 1000 --unbonding-secs 604800 \
+  --pos-stake 1000000 --stake 1000000 --stake 1000000 --stake 900000 --min-stake 10000 --max-validators 50 --era-blocks 1000 --unbonding-secs 604800 \
   --emission 300000000 --emission-years 3 \
   --alloc RJ<faucet>:50000000 --out networks/rj-testnet-3/genesis.json
 ```
+
+Stakes (owner decision 13.12.2026): the two data-centre validators hold 2.0 of 2.9 million = 69 % > 2/3,
+so the network keeps finalizing while the home PC is switched off at night (tested locally: PC off →
+finality continues, PC back → catches up within seconds). If one data-centre machine fails, finality
+waits until it is back; blocks continue.
+
+Faucet (owner decision 13.12.2026): on the hub, 1,000 RJC per payout, once per 24 h per IP and per
+address: `--faucet-wallet <file> --faucet-amount 1000` with `RJ_FAUCET_IP_COOLDOWN=86400`.
+Nobody else may send from the faucet wallet (shared nonces would drop payouts).
 
 Abort rule: if the network is not finalizing by 19:45, the launch is postponed, testnet-2 stays the
 public network (nothing was switched yet), announcements are not posted.

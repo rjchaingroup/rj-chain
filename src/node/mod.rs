@@ -20,13 +20,16 @@ pub struct Faucet {
     pub key: KeyPair,
     pub amount: u64,
     pub fee: u64,
+    /// seconds between two payouts to the same address (RJ_FAUCET_IP_COOLDOWN, default FAUCET_COOLDOWN)
+    pub cooldown: i64,
     last_claim: std::collections::HashMap<crate::Address, i64>,
     recent: Vec<i64>,
 }
 
 impl Faucet {
     pub fn new(key: KeyPair, amount: u64) -> Self {
-        Faucet { key, amount, fee: 1, last_claim: Default::default(), recent: vec![] }
+        let cooldown = std::env::var("RJ_FAUCET_IP_COOLDOWN").ok().and_then(|v| v.parse::<i64>().ok()).filter(|c| *c > 0).unwrap_or(FAUCET_COOLDOWN);
+        Faucet { key, amount, fee: 1, cooldown, last_claim: Default::default(), recent: vec![] }
     }
     pub fn address(&self) -> crate::Address {
         public_key_to_address(&self.key.public_key)
@@ -252,8 +255,8 @@ impl Node {
             None => return Err(RJError::InvalidTransaction("The faucet is not enabled on this node".into())),
             Some(f) => {
                 if let Some(t) = f.last_claim.get(&to) {
-                    if now - t < FAUCET_COOLDOWN {
-                        let min = (FAUCET_COOLDOWN - (now - t) + 59) / 60;
+                    if now - t < f.cooldown {
+                        let min = (f.cooldown - (now - t) + 59) / 60;
                         return Err(RJError::InvalidTransaction(format!("This address already received test RJC – try again in {} min", min)));
                     }
                 }

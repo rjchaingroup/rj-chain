@@ -474,7 +474,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         "getFaucetInfo" => match &n.faucet {
             Some(f) => {
                 let a = f.address();
-                RpcResponse::success(id, json!({ "enabled": true, "address": address_to_string(&a), "amount": f.amount.to_string(), "balance": n.chain.get_balance(&a).to_string(), "cooldownSeconds": crate::node::FAUCET_COOLDOWN }))
+                RpcResponse::success(id, json!({ "enabled": true, "address": address_to_string(&a), "amount": f.amount.to_string(), "balance": n.chain.get_balance(&a).to_string(), "cooldownSeconds": f.cooldown }))
             }
             None => RpcResponse::success(id, json!({ "enabled": false })),
         },
