@@ -49,7 +49,7 @@ Genesis parameters (decided 06.12.2026):
 ```bash
 rj-chain genesis --chain-id rj-testnet-3 --block-time 2 \
   --validator-pub hub.pub --validator-pub v2.pub --validator-pub pc.pub \
-  --pos-stake 1000000 --stake 1000000 --stake 1000000 --stake 900000 --min-stake 10000 --max-validators 50 --era-blocks 1000 --unbonding-secs 604800 \
+  --pos-stake 1000000 --stake 1000000 --stake 1000000 --stake 900000 --min-stake 10000 --max-validators 50 --era-blocks 100 --unbonding-secs 604800 \
   --emission 300000000 --emission-years 3 \
   --alloc RJ<faucet>:50000000 --out networks/rj-testnet-3/genesis.json
 ```
@@ -77,7 +77,7 @@ rj-chain --data /var/lib/rj-chain/node keygen          # → validator.pub (shar
 # coordinator: collect the validator.pub files
 rj-chain genesis --chain-id rj-testnet-3 --block-time 2 \
   --validator-pub v1.pub --validator-pub v2.pub --validator-pub v3.pub --validator-pub v4.pub \
-  --pos-stake 1000000 --min-stake 10000 --max-validators 50 --era-blocks 1000 --unbonding-secs 604800 \
+  --pos-stake 1000000 --min-stake 10000 --max-validators 50 --era-blocks 100 --unbonding-secs 604800 \
   --alloc RJ<faucet>:50000000 --out networks/rj-testnet-3/genesis.json
 # → genesis.json + genesis.hash; publish both (repo + rjchain.pw/dl)
 
