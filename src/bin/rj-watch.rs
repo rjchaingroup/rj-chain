@@ -379,12 +379,18 @@ fn agents(w: &mut Watch, s: &Snapshot) -> Vec<Finding> {
 
     // supply agent
     if let Some((_, info)) = s.infos.iter().max_by_key(|(_, v)| v["height"].as_u64().unwrap_or(0)) {
-        let sup = num(&info["totalSupply"]);
+        // scheduled emission ("emitted" since genesis) is expected growth: compare the supply without it
+        let total = num(&info["totalSupply"]);
+        let sup = total.saturating_sub(num(&info["emitted"]));
+        let max = num(&info["maxSupply"]);
+        if max > 0 && total > max {
+            add("supply", Sev::Critical, "over-max".into(), format!("RJC supply {} is above the hard cap {}", total, max));
+        }
         if let Some(old) = w.mem.supply {
             if sup > old {
-                add("supply", Sev::Warn, format!("supply-up:{}", sup), format!("RJC supply grew by {} units (block rewards on? otherwise investigate)", sup - old));
+                add("supply", Sev::Warn, format!("supply-up:{}", sup), format!("RJC supply grew by {} units more than the emission schedule – investigate", sup - old));
             } else if sup < old {
-                add("supply", Sev::Info, format!("supply-down:{}", sup), format!("RJC supply shrank by {} units (slashing burn)", old - sup));
+                add("supply", Sev::Info, format!("supply-down:{}", sup), format!("RJC supply shrank by {} units (fee burn or slashing)", old - sup));
             }
         }
         w.mem.supply = Some(sup);
@@ -913,6 +919,14 @@ mod tests {
         assert!(keys.contains(&"supply/token-grew:USDT".to_string()));
         assert!(keys.iter().any(|k| k.starts_with("supply/supply-up")));
         assert!(f2.iter().any(|x| x.key.starts_with("final-conflict") && x.sev == Sev::Critical));
+        // growth that matches the emission schedule is no finding; growth beyond it is
+        let mut e = mk("1100");
+        e.infos = vec![(0, json!({ "height": 100, "finalizedHeight": 90, "totalSupply": "1100", "emitted": "99", "maxSupply": "5000" }))];
+        assert!(!agents(&mut w, &e).iter().any(|x| x.key.starts_with("supply-up") || x.key == "over-max"));
+        e.infos = vec![(0, json!({ "height": 100, "finalizedHeight": 90, "totalSupply": "6000", "emitted": "100", "maxSupply": "5000" }))];
+        let f3 = agents(&mut w, &e);
+        assert!(f3.iter().any(|x| x.key.starts_with("supply-up")));
+        assert!(f3.iter().any(|x| x.key == "over-max" && x.sev == Sev::Critical));
     }
 
     #[test]
