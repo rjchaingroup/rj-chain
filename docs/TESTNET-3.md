@@ -322,4 +322,4 @@ upper/lower case of the letters** (same idea as Ethereum EIP-55):
 
 - single-slot BFT (Tendermint style), gossip networking, `/metrics` for Prometheus
 - bridge deployment on TRON Nile (prototype ready in `contracts/tron-bridge`)
-- external audit, MiCA white paper – required before anything with real value
+- security review (internal reviews, community review, bug bounty; external audit when funding allows) and MiCA white paper – required before anything with real value
