@@ -190,6 +190,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
         .layer(axum::extract::DefaultBodyLimit::max(RPC_BODY_LIMIT))
+        .layer(axum::middleware::map_response(security_headers))
         .with_state(AppState { node, limiter: limiter.clone(), hub });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     if let Ok(local) = listener.local_addr() {
@@ -202,6 +203,16 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP from proxy header" } else { "" });
     }
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
+}
+
+/// Headers on every response (pages that set their own value keep it). Browsers ignore HSTS on
+/// plain http, so a local node at http://127.0.0.1 is not affected; behind https it pins https.
+async fn security_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.entry(header::STRICT_TRANSPORT_SECURITY).or_insert(header::HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+    h.entry(header::REFERRER_POLICY).or_insert(header::HeaderValue::from_static("no-referrer"));
+    h.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(header::HeaderValue::from_static("nosniff"));
+    res
 }
 
 /// IP from --rpc when it is a fixed, non-loopback address (set once at start)
