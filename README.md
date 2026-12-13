@@ -138,7 +138,7 @@ RPC listens on `127.0.0.1` by default. To serve it publicly, put a reverse proxy
 | `RJ_TRUST_PROXY` | off | `1` = take the client IP from `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
 | `RJ_RPC_RATE` | `20` | requests per second per IP (`0` = off) |
 | `RJ_RPC_BURST` | `100` | short burst per IP |
-| `RJ_FAUCET_IP_COOLDOWN` | `3600` | seconds between faucet payouts per IP (plus 1 per address per hour, max. 10 per minute) |
+| `RJ_FAUCET_IP_COOLDOWN` | `3600` | seconds between faucet payouts per IP and per address (max. 10 per minute) |
 
 Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In Docker all clients arrive from the bridge address – use a proxy and `RJ_TRUST_PROXY=1` there.
 
