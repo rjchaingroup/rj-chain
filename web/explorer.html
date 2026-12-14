@@ -128,6 +128,8 @@ td .hash,td .addr{white-space:nowrap;word-break:normal}
 .err.ok{color:var(--emerald)}
 pre{background:rgba(0,0,0,.4);border:1px solid var(--line);border-radius:12px;padding:12px 14px;overflow-x:auto;font:13px/1.6 var(--mono)}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.vbarw{height:10px;border-radius:6px;background:rgba(168,85,247,.18);overflow:hidden;min-width:120px}
+.vbarw>i{display:block;height:100%;background:linear-gradient(90deg,var(--cyan),var(--emerald));box-shadow:0 0 10px rgba(0,255,163,.5)}
 .back{font-size:13px;letter-spacing:.1em;text-transform:uppercase;display:inline-block;margin-bottom:12px;color:var(--dim)}
 .back:hover{color:var(--cyan)}
 .form{display:grid;gap:10px}
@@ -246,6 +248,21 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     return BigInt(p[0]) * (10n ** BigInt(d)) + BigInt((f + '0'.repeat(d)).slice(0, d) || '0');
   }
   var TOKDEC = {};   // symbol -> decimals (cache)
+  var VEST = null, VEST_T = 0;   // genesis vesting schedules (cache; the locked amounts change, so refresh after 60 s)
+  function loadVest() { return VEST && Date.now() - VEST_T < 60000 ? Promise.resolve(VEST) : rpc('getVesting').then(function (d) { VEST = d; VEST_T = Date.now(); return d; }).catch(function () { return { schedules: [], total: '0', locked: '0' }; }); }
+  function vestName(l) { return ({ founder: 'Founder', 'team-reserve': 'Team reserve', 'investor-reserve': 'Investor reserve' })[l] || (l ? String(l).replace(/-/g, ' ') : 'Vesting'); }
+  function day(ts) { return new Date(ts * 1000).toLocaleDateString(LOC, { year: 'numeric', month: 'short', day: 'numeric' }); }
+  function vestPct(v) { var a = units(v.amount); return a > 0n ? Number((a - units(v.locked)) * 10000n / a) / 100 : 0; }
+  function vestBar(v) { var p = vestPct(v); return '<div class="vbarw" title="' + p.toFixed(2) + ' % released"><i style="width:' + p + '%"></i></div>'; }
+  function vestRows(list, withAddr) {
+    return list.map(function (v) {
+      return '<tr><td><b>' + esc(vestName(v.label)) + '</b>' + (withAddr ? '<br>' + aLink(v.address) : '') + '</td><td class="num">' + rjv(v.amount) + '</td><td class="num">' + rjv(v.locked) + '</td>' +
+        '<td class="dim">' + day(v.cliffEnd) + '</td><td class="dim">' + day(v.end) + '</td><td>' + vestBar(v) + '<span class="small dim">' + vestPct(v).toFixed(1) + ' % released</span></td></tr>';
+    }).join('');
+  }
+  function vestTable(list, withAddr) {
+    return '<div class="tbl-wrap"><table><thead><tr><th>' + (withAddr ? 'Allocation' : 'Schedule') + '</th><th class="num">Total RJC</th><th class="num">Locked now</th><th>First release</th><th>Fully released</th><th>Progress</th></tr></thead><tbody>' + vestRows(list, withAddr) + '</tbody></table></div>';
+  }
   function tokLink(sym) { return '<a href="#/token/' + esc(sym) + '"><b>' + esc(sym) + '</b></a>'; }
   var ACT = { token_create: 'Token created', token_transfer: 'Token sent', token_mint: 'Minted', token_burn: 'Burned',
     htlc_lock: 'HTLC lock', htlc_claim: 'HTLC claimed', htlc_refund: 'HTLC refunded',
@@ -511,7 +528,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
       : '<span class="chip cyan" title="In a block – final as soon as 2/3 of the validators have signed it (a few seconds)">finalizing…</span>';
   }
   function home() {
-    Promise.all([rpc('getChainInfo'), rpc('getBlocks', { limit: 15 }), rpc('getTopAccounts', { limit: 10 }), rpc('getRecords', { limit: 8 })]).then(function (r) {
+    Promise.all([rpc('getChainInfo'), rpc('getBlocks', { limit: 15 }), rpc('getTopAccounts', { limit: 10 }), rpc('getRecords', { limit: 8 }), loadVest()]).then(function (r) {
+      var vestOf = {}; (r[4].schedules || []).forEach(function (v) { vestOf[rjA(v.address)] = v; });
       if (view.dataset.p !== 'home') return;
       setLive(true, r[0].chainId);
       var i = r[0], blocks = r[1].blocks, top = r[2].accounts, recs = r[3].records;
@@ -546,7 +564,8 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
 
       $('hTop').innerHTML = card('Top accounts', '◆', '<div class="tbl-wrap"><table><thead><tr><th>Address</th><th class="num">RJC</th><th class="num">Share</th></tr></thead><tbody>' +
         (top.length ? top.map(function (a) {
-          return '<tr><td>' + aLink(a.address) + '</td><td class="num">' + rjv(a.balance) + '</td><td class="num dim">' + (a.share * 100).toFixed(2) + '%</td></tr>';
+          var vv = vestOf[rjA(a.address)];
+          return '<tr><td>' + aLink(a.address) + (vv ? ' <a class="chip violet" href="#/vesting" title="Locked by vesting">' + esc(vestName(vv.label)) + ' · locked</a>' : '') + '</td><td class="num">' + rjv(a.balance) + '</td><td class="num dim">' + (a.share * 100).toFixed(2) + '%</td></tr>';
         }).join('') : '<tr><td colspan="3" class="dim">No accounts yet</td></tr>') + '</tbody></table></div>');
 
       $('hRecs').innerHTML = recs.length ? card('Latest records', '✎', '<div class="tbl-wrap"><table><thead><tr><th>Kind</th><th>Block</th><th>Time</th><th>Hash</th></tr></thead><tbody>' +
@@ -676,14 +695,18 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
       var toks = (d.tokens || []).map(function (t) { return '<tr><td>' + tokLink(t.symbol) + '</td><td class="dim">' + esc(t.name) + '</td><td class="num">' + tokv(t.balance, t.decimals) + '</td></tr>'; }).join('');
       var tags = (d.isAuthority ? '<span class="chip cyan">Validator</span>' : '') +
         (d.multisig ? '<span class="chip violet">Multisig ' + esc(d.multisig.threshold) + ' of ' + esc(d.multisig.owners.length) + '</span>' : '') +
-        (d.stake ? '<span class="chip ' + (d.stake.jailed ? 'orange">Slashed' : d.stake.inactive ? 'orange">Inactive staker' : 'green">Staked ' + rjv(d.stake.bonded) + ' RJC') + '</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (d.genesisAllocation ? '<span class="chip violet">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '');
+        (d.stake ? '<span class="chip ' + (d.stake.jailed ? 'orange">Slashed' : d.stake.inactive ? 'orange">Inactive staker' : 'green">Staked ' + rjv(d.stake.bonded) + ' RJC') + '</span>' : '') + (d.isFaucet ? '<span class="chip orange">Faucet</span>' : '') + (units(d.genesisAllocation) > 0n ? '<span class="chip violet">Genesis: ' + rjc(d.genesisAllocation) + '</span>' : '') +
+        ((d.vesting || []).length ? '<a class="chip violet" href="#/vesting">Vesting</a>' : '');
+      var locked = units(d.locked), bal = units(d.balance), free = bal > locked ? bal - locked : 0n;
       var rows = d.transactions.map(function (t) {
         var out = t.from === d.address;
         return '<tr><td>' + (t.blockHeight == null ? '<span class="chip orange">pending</span>' : blkLink(t.blockHeight)) + '</td><td class="dim">' + ago(t.timestamp) + '</td><td>' + cpty(t, out) + '</td><td class="num ' + (out ? 'out' : 'in') + '">' + sgn(t, out) + txAmount(t) + '</td><td>' + txLink(t.hash) + '</td></tr>';
       }).join('');
       view.innerHTML = '<a class="back" href="#/">← Explorer</a><div class="page-h"><h1>Address</h1>' + tags + '</div>' +
         '<section class="glass card"><div class="mono" style="margin-bottom:14px">' + esc(d.address) + '</div>' +
-        '<div class="dock" style="grid-template-columns:repeat(3,1fr);padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00ffa3') + stat(fmt(d.nonce), 'Sent tx', '#00f0ff') + stat(fmt(d.transactions.length), 'Tx shown', '#a855f7') + '</div></section>' +
+        (locked > 0n ? '<div class="dock" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00f0ff') + stat(rjv(free.toString()), 'Available', '#00ffa3') + stat(rjv(d.locked), 'Locked (vesting)', '#a855f7') + stat(fmt(d.nonce), 'Sent tx', '#ffb703') + '</div>'
+          : '<div class="dock" style="grid-template-columns:repeat(3,1fr);padding:0;margin:0">' + stat(rjv(d.balance), 'RJC balance', '#00ffa3') + stat(fmt(d.nonce), 'Sent tx', '#00f0ff') + stat(fmt(d.transactions.length), 'Tx shown', '#a855f7') + '</div>') + '</section>' +
+        ((d.vesting || []).length ? card('Vesting', '⏳', '<p class="dim">These coins were locked at genesis. Locked coins cannot be sent; they are released on a fixed schedule that no vote can change. <a href="#/vesting">All allocations →</a></p>' + vestTable(d.vesting, false)) : '') +
         (d.multisig ? card('Multisig wallet', '👥', '<p class="dim">' + esc(d.multisig.threshold) + ' of these owners must approve every payment:</p><ul>' + d.multisig.owners.map(function (o) { return '<li>' + aLink('RJ' + o) + '</li>'; }).join('') + '</ul>') : '') +
         ((d.poolShares || []).length ? card('Pool shares', '💧', '<ul>' + d.poolShares.map(function (x) { return '<li>RJC / ' + tokLink(x.symbol) + ': ' + fmt(x.shares) + ' shares</li>'; }).join('') + '</ul>') : '') +
         (toks ? card('Tokens', '◈', '<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Name</th><th class="num">Balance</th></tr></thead><tbody>' + toks + '</tbody></table></div>') : '') +
@@ -694,7 +717,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
 
   // ---------- Network status ----------
   function network() {
-    Promise.all([rpc('getChainInfo'), rpc('getValidators').catch(function () { return null; })]).then(function (r) {
+    Promise.all([rpc('getChainInfo'), rpc('getValidators').catch(function () { return null; }), loadVest()]).then(function (r) {
       var c = r[0], v = r[1], f = c.finality || {}, lag = c.height - c.finalizedHeight;
       var vals = (v && v.validators) || [];
       var health = lag <= 3 ? '<span class="chip green">healthy</span>' : '<span class="chip orange">' + fmt(lag) + ' blocks wait for finality</span>';
@@ -713,6 +736,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         stat(fmt(c.height), 'Height', '#00f0ff') + stat(fmt(c.finalizedHeight), 'Final', '#00ffa3') + stat(fmt(vals.length || (c.authorities || []).length), 'Validators', '#a855f7') + stat(esc(c.version), 'Node version', '#ff9f1c') + '</div></section>' +
         card('Validator set', '⬡', vrows ? '<div class="tbl-wrap"><table><thead><tr><th>Validator</th><th class="num">Weight</th><th class="num">Share</th><th>Last block</th></tr></thead><tbody>' + vrows + '</tbody></table></div>' : '<p class="dim">This node does not report validator details.</p>') +
         card('Finality', '✓', '<dl class="kv"><dt>Final block</dt><dd>' + blkLink(c.finalizedHeight) + '</dd><dt>Epoch</dt><dd>' + fmt(f.epoch) + ' (' + esc(f.epochSeconds) + ' s)</dd><dt>Quorum</dt><dd>' + (st ? 'more than 2/3 of the stake' : esc(f.quorum) + ' of ' + esc(f.validators) + ' validators') + '</dd><dt>Votes in pool</dt><dd>' + fmt(f.votesInPool) + '</dd><dt>Slashing evidence</dt><dd>' + (f.evidence ? '<span class="chip orange">' + fmt(f.evidence) + '</span>' : 'none') + '</dd></dl>') +
+        (VEST && VEST.schedules.length ? card('Insider allocations', '⏳', '<p class="dim">' + rjc(VEST.locked) + ' of ' + rjc(VEST.total) + ' are still locked by vesting. <a href="#/vesting">Allocations &amp; vesting →</a></p>') : '') +
         (st ? card('Staking', '🔒', '<dl class="kv"><dt>Minimum stake</dt><dd>' + rjc(st.minStake) + '</dd><dt>Max. validators</dt><dd>' + esc(st.maxValidators) + '</dd><dt>Era</dt><dd>' + esc(st.eraBlocks) + ' blocks</dd><dt>Unbonding</dt><dd>' + esc(Math.round(st.unbondingSecs / 3600)) + ' h</dd><dt>Slashing</dt><dd>' + esc(st.slashPct) + ' % (' + esc(st.reporterPct) + ' % to the reporter)</dd><dt>Block reward</dt><dd>' + rjc(st.blockReward) + '</dd></dl>' +
           (srows ? '<div class="tbl-wrap"><table><thead><tr><th>Staker</th><th class="num">Bonded</th><th class="num">Unbonding</th><th>Status</th></tr></thead><tbody>' + srows + '</tbody></table></div>' : '') + stakeForm) : '');
       if (st && W) {
@@ -1282,11 +1306,31 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     else err.textContent = 'Not recognised. Expected: address (RJ + 64 hex), block height, hash or token symbol.';
   });
 
+  // ---------- Allocations & vesting ----------
+  function vesting() {
+    VEST_T = 0;
+    Promise.all([rpc('getChainInfo'), loadVest()]).then(function (r) {
+      var c = r[0], v = r[1], list = v.schedules || [];
+      var total = units(v.total), locked = units(v.locked), rel = total - locked;
+      var pctOfMax = c.maxSupply && units(c.maxSupply) > 0n ? Number(total * 10000n / units(c.maxSupply)) / 100 : null;
+      view.innerHTML = '<a class="back" href="#/network">← Network</a><div class="page-h"><h1>Allocations &amp; vesting</h1><span class="chip violet">fixed at genesis</span></div>' +
+        '<section class="glass card"><div class="dock" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));padding:0;margin:0">' +
+        stat(rjv(v.total), 'RJC under vesting' + (pctOfMax != null ? ' · ' + pctOfMax.toFixed(1) + ' % of max.' : ''), '#a855f7') + stat(rjv(locked.toString()), 'Locked now', '#ff2a5f') + stat(rjv(rel.toString()), 'Released so far', '#00ffa3') + '</div></section>' +
+        card('Schedules', '⏳', list.length ? vestTable(list, true) : '<p class="dim">This network has no vesting schedules.</p>') +
+        card('How it works', 'ℹ', '<ul>' +
+          '<li>The insider allocations (founder, team reserve, investor reserve) are written into the genesis block. Anyone can check them here.</li>' +
+          '<li>Coins under vesting are <b>locked</b>: the chain refuses any transfer of locked coins.</li>' +
+          '<li>Nothing is released before the <b>first release</b> date. On that day the share accrued since genesis is released, then the rest is released continuously until the end date.</li>' +
+          '<li>The reserves are held by the founder until coins are handed to team members or investors. Every hand-over is a public transaction, and only released coins can be handed over.</li>' +
+          '<li>These rules are part of the protocol; no governance vote can change them.</li></ul>' +
+          '<p class="small dim">Testnet: these coins have no value.</p>');
+    }).catch(fail);
+  }
   function route() {
     clearTimeout(timer); timer = null;
     var parts = (location.hash || '#/').slice(2).split('/');
     var p = parts[0], arg = decodeURIComponent(parts.slice(1).join('/'));
-    var navKey = p === '' || p === 'home' || p === 'block' || p === 'tx' || p === 'record' || p === 'address' || p === 'htlc' ? 'home' : p === 'token' ? 'tokens' : p;
+    var navKey = p === 'vesting' ? 'network' : p === '' || p === 'home' || p === 'block' || p === 'tx' || p === 'record' || p === 'address' || p === 'htlc' ? 'home' : p === 'token' ? 'tokens' : p;
     Array.prototype.forEach.call(document.querySelectorAll('#nav a'), function (a) { a.classList.toggle('on', a.dataset.p === navKey); if (a.dataset.p === navKey) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
     if (p === '' || p === 'home') {
       if (view.dataset.p !== 'home' || !$('orb')) loading();
@@ -1304,6 +1348,7 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
     else if (p === 'htlc') htlc(arg);
     else if (p === 'about') about();
     else if (p === 'network') network();
+    else if (p === 'vesting') vesting();
     else if (p === 'gov') { if (arg) govProposal(arg); else gov(); }
     else if (p === 'dex') dex();
     else { view.dataset.p = 'home'; home(); }
