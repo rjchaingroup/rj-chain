@@ -63,6 +63,8 @@ jobs:
   # the real thing: join the public testnet from a fresh machine and reach the final block
   sync:
     needs: test
+    # run unless a test really failed (a job GitHub could not start for lack of runners does not block)
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +97,8 @@ jobs:
   # macOS binaries (cannot be cross-built from Linux: Apple SDK needed)
   macos-build:
     needs: test
+    # run unless a test really failed (a job GitHub could not start for lack of runners does not block)
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +156,8 @@ jobs:
   # full installer run on a fresh Windows: install → node runs (scheduled task) → uninstall
   windows-installer:
     needs: test
+    # run unless a test really failed (a job GitHub could not start for lack of runners does not block)
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
