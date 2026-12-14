@@ -112,6 +112,8 @@ struct NodeStatus {
     mempool: u64,
     peers: usize,
     last_ok: Option<i64>,
+    /// node counter `rj_rpc_rate_limited_total` from /metrics (None = not readable)
+    rate_limited: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -143,6 +145,8 @@ struct Memory {
     finalized_at: Option<Instant>,
     behind: HashMap<String, u32>,
     slashed_sent: HashSet<String>,
+    /// node name → (rate-limited counter, when read)
+    limited: HashMap<String, (u64, Instant)>,
 }
 
 struct Watch {
@@ -200,6 +204,12 @@ async fn rpc(http: &reqwest::Client, url: &str, method: &str, params: Value) -> 
     Ok(v["result"].clone())
 }
 
+/// One counter from the node's Prometheus endpoint `<url>/metrics` (None if not available)
+async fn metrics_counter(http: &reqwest::Client, url: &str, name: &str) -> Option<u64> {
+    let body = http.get(format!("{}/metrics", url.trim_end_matches('/'))).send().await.ok()?.text().await.ok()?;
+    body.lines().find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')).and_then(|v| v.trim().parse::<f64>().ok())).map(|v| v as u64)
+}
+
 // ---------------------------------------------------------------- agents
 
 struct Snapshot {
@@ -228,14 +238,16 @@ async fn collect(app: &Arc<App>) -> Snapshot {
         handles.push(tokio::spawn(async move {
             let t = Instant::now();
             let r = rpc(&http, &url, "getChainInfo", json!({})).await;
-            (i, name, url, t.elapsed().as_millis() as u64, r)
+            let ms = t.elapsed().as_millis() as u64;
+            let lim = metrics_counter(&http, &url, "rj_rpc_rate_limited_total").await;
+            (i, name, url, ms, r, lim)
         }));
     }
     let mut infos = vec![];
     let mut statuses = vec![NodeStatus::default(); targets.len()];
     for h in handles {
-        let Ok((i, name, url, ms, r)) = h.await else { continue };
-        let mut s = NodeStatus { name, url, latency_ms: ms, ..Default::default() };
+        let Ok((i, name, url, ms, r, lim)) = h.await else { continue };
+        let mut s = NodeStatus { name, url, latency_ms: ms, rate_limited: lim, ..Default::default() };
         match r {
             Ok(v) => {
                 s.ok = true;
@@ -423,6 +435,19 @@ fn agents(w: &mut Watch, s: &Snapshot) -> Vec<Finding> {
     for n in w.nodes.clone() {
         if n.mempool > 5000 {
             add("security", Sev::Warn, format!("mempool:{}", n.name), format!("Node {} has {} waiting transactions (spam?)", n.name, n.mempool));
+        }
+        // RPC flood: the node keeps refusing requests because one client (or one /64 network) sends too many
+        if let Some(c) = n.rate_limited {
+            if let Some((old, at)) = w.mem.limited.get(&n.name) {
+                let secs = at.elapsed().as_secs_f64();
+                if c >= *old && secs >= 5.0 {
+                    let per_s = (c - old) as f64 / secs;
+                    if per_s >= 1.0 {
+                        add("security", Sev::Warn, format!("flood:{}", n.name), format!("Node {} refuses about {:.0} requests/s (rate limit) – a client floods the RPC; visitors on the same network see OFFLINE", n.name, per_s));
+                    }
+                }
+            }
+            w.mem.limited.insert(n.name.clone(), (c, Instant::now()));
         }
     }
     if let Some(pools) = s.pools["pools"].as_array() {
@@ -927,6 +952,24 @@ mod tests {
         let f3 = agents(&mut w, &e);
         assert!(f3.iter().any(|x| x.key.starts_with("supply-up")));
         assert!(f3.iter().any(|x| x.key == "over-max" && x.sev == Sev::Critical));
+    }
+
+    #[test]
+    fn flood_warning_from_rate_limit_counter() {
+        let mut w = watch();
+        let snap = || Snapshot { infos: vec![], primary: None, validators: Value::Null, finality: Value::Null, tokens: Value::Null, pools: Value::Null, common: None, common_final: None };
+        let node = |c: u64| vec![NodeStatus { name: "seed".into(), ok: true, rate_limited: Some(c), ..Default::default() }];
+        // 50 refused requests in 10 s → 5/s → warning
+        w.mem.limited.insert("seed".into(), (100, Instant::now() - Duration::from_secs(10)));
+        w.nodes = node(150);
+        assert!(agents(&mut w, &snap()).iter().any(|f| f.key == "flood:seed"));
+        // a few refusals (below 1/s) or a node restart (counter back to 0) → no warning
+        w.mem.limited.insert("seed".into(), (150, Instant::now() - Duration::from_secs(10)));
+        w.nodes = node(155);
+        assert!(!agents(&mut w, &snap()).iter().any(|f| f.key == "flood:seed"));
+        w.mem.limited.insert("seed".into(), (155, Instant::now() - Duration::from_secs(10)));
+        w.nodes = node(3);
+        assert!(!agents(&mut w, &snap()).iter().any(|f| f.key == "flood:seed"));
     }
 
     #[test]

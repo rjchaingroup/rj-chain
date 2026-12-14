@@ -343,10 +343,26 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
   function stat(n, t, col) { return '<div class="st"><span class="vbar" style="background:' + col + ';box-shadow:0 0 10px ' + col + '"></span><div><div class="n">' + n + '</div><div class="t">' + t + '</div></div></div>'; }
 
   var rid = 0;
-  function rpc(method, params) {
+  // A request refused by the rate limit (HTTP 429 / code -32005) was not processed, so it is safe to
+  // send again: wait (retryAfter, growing) and retry up to 3 times before reporting the node offline.
+  var RATE_LIMITED = -32005;
+  function pause(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
+  function rpc(method, params, tries) {
+    tries = tries || 0;
+    var again = function (d) {
+      var s = (d && d.error && d.error.data && d.error.data.retryAfter) || 1;
+      return pause(Math.min(s, 5) * 1000 * (tries + 1)).then(function () { return rpc(method, params, tries + 1); });
+    };
     return fetch('/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: method, params: params || {}, id: ++rid }) })
-      .then(function (r) { if (!r.ok) throw new Error('Node not responding (HTTP ' + r.status + ')'); return r.json(); })
-      .then(function (d) { if (d.error) { var e = new Error(d.error.message); e.code = d.error.code; throw e; } return d.result; });
+      .then(function (r) {
+        if (r.status === 429 && tries < 3) return r.json().catch(function () { return null; }).then(again);
+        if (!r.ok) throw new Error('Node not responding (HTTP ' + r.status + ')');
+        return r.json().then(function (d) {
+          if (d.error && d.error.code === RATE_LIMITED && tries < 3) return again(d);
+          if (d.error) { var e = new Error(d.error.message); e.code = d.error.code; throw e; }
+          return d.result;
+        });
+      });
   }
 
   function setLive(ok, chainId) {
