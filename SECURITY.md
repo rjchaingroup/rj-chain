@@ -6,6 +6,8 @@ RJ Chain is **testnet software** and has not had an external security audit yet.
 Please **do not open a public issue** for security problems. Use GitHub's private reporting instead:
 **Security → Report a vulnerability** on this repository.
 
+Rewards for valid reports: see the bug bounty at https://rjchain.pw/bug-bounty.
+
 Include what you found, how to reproduce it and which version (`rj-chain --version`) you used.
 You will get an answer within a few days. Please give us reasonable time to fix the issue before you publish it.
 

@@ -74,7 +74,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
-<nav><div class="in"><a href="/" style="color:var(--cyan);font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:16px">RJ Chain</a><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#status">Status</a><a href="#tokenomics">Tokenomics</a><a href="#roadmap">Roadmap</a><a href="#compare">Compare</a><a href="#risks">Risks</a><a href="#join">Join</a><a href="/whitepaper">White Paper</a></div></nav>
+<nav><div class="in"><a href="/" style="color:var(--cyan);font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:16px">RJ Chain</a><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#status">Status</a><a href="#tokenomics">Tokenomics</a><a href="#roadmap">Roadmap</a><a href="#compare">Compare</a><a href="#risks">Risks</a><a href="#join">Join</a><a href="/bug-bounty">Bug bounty</a><a href="/whitepaper">White Paper</a></div></nav>
 
 <header class="band">
  <div class="in hero">
@@ -196,7 +196,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
 <section class="band alt" id="risks">
  <div class="in">
   <h2>Honest about the risks</h2>
-  <p>No external audit has been done. Before mainnet: internal reviews, open code for community review and a bug bounty paid in RJC; an external audit when funding allows. These are the main risks and how they are handled.</p>
+  <p>No external audit has been done. Before mainnet: internal reviews, open code for community review and a <a href="/bug-bounty">bug bounty</a> paid in RJC; an external audit when funding allows. These are the main risks and how they are handled.</p>
   <div class="scroll"><table class="stack">
    <thead><tr><th>Risk</th><th>Mitigation</th></tr></thead>
    <tbody id="rk"></tbody>

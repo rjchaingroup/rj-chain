@@ -27,6 +27,7 @@ const PQ_JS: &str = include_str!("../../web/vendor/pq.min.js");
 const QUANTUM_CHECKER_HTML: &str = include_str!("../../web/quantum-checker.html");
 const QUANTUM_REPORT_HTML: &str = include_str!("../../web/quantum-report.html");
 const BLUEPRINT_HTML: &str = include_str!("../../web/blueprint.html");
+const BUG_BOUNTY_HTML: &str = include_str!("../../web/bug-bounty.html");
 /// Bitcoin address derivation from an extended PUBLIC key (@scure/bip32 + btc-signer, MIT), used by the checker
 const BTC_DERIVE_JS: &str = include_str!("../../web/vendor/rj-btc-derive.js");
 
@@ -186,6 +187,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/btc-derive.js", get(btc_derive_js))
         .route("/whitepaper", get(|h: HeaderMap| async move { download(h, "RJ-Chain-Whitepaper.pdf".into()).await }))
         .route("/blueprint", get(blueprint))
+        .route("/bug-bounty", get(bug_bounty))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
@@ -321,6 +323,10 @@ async fn quantum_report(headers: HeaderMap) -> Response {
 
 async fn blueprint(headers: HeaderMap) -> Response {
     static_page(&headers, BLUEPRINT_HTML, "'none'")
+}
+
+async fn bug_bounty(headers: HeaderMap) -> Response {
+    static_page(&headers, BUG_BOUNTY_HTML, "'none'")
 }
 
 async fn btc_derive_js(headers: HeaderMap) -> Response {
