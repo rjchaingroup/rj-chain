@@ -24,6 +24,13 @@ SHA_AARCH64_MACOS="@SHA_AARCH64_MACOS@"
 BASE="${RJ_BASE:-@BASE@}"
 
 PORT=""; SERVICE=1; UNINSTALL=0; PUBLIC=""
+# A peer or public URL becomes a command-line argument: allow only plain http(s) URLs, so a changed
+# peers.txt can never split into extra arguments or glob characters.
+safe_url() {
+  case "$1" in https://?*|http://?*) ;; *) return 1 ;; esac
+  case "$1" in *[!A-Za-z0-9.:/_~%-]*) return 1 ;; esac
+  [ ${#1} -le 200 ]
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
@@ -116,7 +123,11 @@ fi
 fetch "$BASE/$NETWORK/peers.txt" "$DATA/peers.txt" 2>/dev/null || true
 PEERS=""
 if [ -s "$DATA/peers.txt" ]; then
-  for p in $(grep -v '^#' "$DATA/peers.txt" | tr -d '\r'); do case "$p" in https://*|http://*) PEERS="$PEERS --peer $p" ;; esac; done
+  n=0
+  for p in $(grep -v '^#' "$DATA/peers.txt" | tr -d '\r' | head -n 64); do
+    safe_url "$p" || continue
+    PEERS="$PEERS --peer $p"; n=$((n + 1)); [ "$n" -ge 16 ] && break
+  done
 fi
 [ -n "$PEERS" ] || PEERS="--peer https://rjchain.pw"
 
@@ -131,9 +142,9 @@ if [ -z "$PORT" ] && [ -f "$DATA/rpc.port" ]; then PORT=$(cat "$DATA/rpc.port");
 if [ -z "$PORT" ]; then PORT=8545; while port_busy "$PORT"; do PORT=$((PORT + 1)); [ "$PORT" -gt 8599 ] && die "No free port 8545-8599 – use --port N."; done; fi
 echo "$PORT" > "$DATA/rpc.port"
 if [ -n "$PUBLIC" ]; then
-  case "$PUBLIC" in https://*|http://*) ;; *) die "--public must start with https:// (or http://)";; esac
+  safe_url "$PUBLIC" || die "--public must be a plain URL like https://node.example.org (letters, digits, . : / - only)"
   echo "$PUBLIC" > "$DATA/public.url"
-elif [ -f "$DATA/public.url" ]; then PUBLIC=$(cat "$DATA/public.url"); fi
+elif [ -f "$DATA/public.url" ]; then PUBLIC=$(head -n 1 "$DATA/public.url"); safe_url "$PUBLIC" || PUBLIC=""; fi
 CMD="$BIN_DIR/rj-chain --data $DATA run --rpc 127.0.0.1:$PORT$PEERS${PUBLIC:+ --advertise $PUBLIC}"
 
 # ── light by design ──

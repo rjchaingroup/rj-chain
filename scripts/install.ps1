@@ -87,7 +87,7 @@ try {
 $peers = @()
 try {
     $txt = (Invoke-WebRequest -UseBasicParsing -Uri "$Base/$Network/peers.txt").Content
-    $peers = @($txt -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^https?://' -and -not $_.StartsWith('#') })
+    $peers = @($txt -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^https?://[A-Za-z0-9.:/_~%-]+$' -and $_.Length -le 200 } | Select-Object -First 16)
 } catch {}
 if ($peers.Count -eq 0) { $peers = @("https://rjchain.pw") }
 

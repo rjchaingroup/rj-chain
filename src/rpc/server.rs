@@ -146,6 +146,41 @@ impl RateLimiter {
         f.get(&Self::key(ip)).map(|t| self.faucet_cooldown - (now - t)).filter(|w| *w > 0)
     }
 
+    /// Check and claim the faucet slot of this IP in one step (no race between parallel requests).
+    /// Ok(previous claim time, to hand back to `faucet_release` if the payout fails) or Err(seconds to wait).
+    pub fn faucet_reserve(&self, ip: IpAddr, now: i64) -> std::result::Result<Option<i64>, i64> {
+        if !self.trust_proxy && ip.is_loopback() {
+            return Ok(None);
+        }
+        let mut f = self.faucet.lock().unwrap_or_else(|p| p.into_inner());
+        let k = Self::key(ip);
+        let prev = f.get(&k).copied();
+        if let Some(w) = prev.map(|t| self.faucet_cooldown - (now - t)).filter(|w| *w > 0) {
+            return Err(w);
+        }
+        let cd = self.faucet_cooldown;
+        if f.len() > 50_000 {
+            f.retain(|_, t| now - *t < cd);
+        }
+        f.insert(k, now);
+        Ok(prev)
+    }
+
+    /// Undo `faucet_reserve` after a failed payout (only if nobody claimed the slot since)
+    pub fn faucet_release(&self, ip: IpAddr, now: i64, prev: Option<i64>) {
+        if !self.trust_proxy && ip.is_loopback() {
+            return;
+        }
+        let mut f = self.faucet.lock().unwrap_or_else(|p| p.into_inner());
+        let k = Self::key(ip);
+        if f.get(&k) == Some(&now) {
+            match prev {
+                Some(t) => { f.insert(k, t); }
+                None => { f.remove(&k); }
+            }
+        }
+    }
+
     pub fn faucet_used(&self, ip: IpAddr, now: i64) {
         let mut f = self.faucet.lock().unwrap_or_else(|p| p.into_inner());
         let cd = self.faucet_cooldown;
@@ -398,10 +433,14 @@ async fn dispatch_one(st: &AppState, ip: IpAddr, v: Value) -> Value {
     }
     let is_faucet = request.method == "faucet";
     let now = chrono::Utc::now().timestamp();
+    let mut faucet_prev = None;
     if is_faucet {
-        if let Some(wait) = st.limiter.faucet_wait(ip, now) {
-            let msg = format!("This IP already received test RJC – try again in {} min", (wait + 59) / 60);
-            return serde_json::to_value(RpcResponse::error_data(request.id, errors::FAUCET_COOLDOWN, msg, serde_json::json!({ "retryAfter": wait }))).unwrap_or(Value::Null);
+        match st.limiter.faucet_reserve(ip, now) {
+            Ok(prev) => faucet_prev = prev,
+            Err(wait) => {
+                let msg = format!("This IP already received test RJC – try again in {} min", (wait + 59) / 60);
+                return serde_json::to_value(RpcResponse::error_data(request.id, errors::FAUCET_COOLDOWN, msg, serde_json::json!({ "retryAfter": wait }))).unwrap_or(Value::Null);
+            }
         }
     }
     // the handlers take the node lock and verify signatures – keep that off the async threads
@@ -410,8 +449,8 @@ async fn dispatch_one(st: &AppState, ip: IpAddr, v: Value) -> Value {
         Ok(r) => r,
         Err(_) => RpcResponse::error(id, errors::INTERNAL, "Internal error"),
     };
-    if is_faucet && resp.error.is_none() {
-        st.limiter.faucet_used(ip, now);
+    if is_faucet && resp.error.is_some() {
+        st.limiter.faucet_release(ip, now, faucet_prev);
     }
     serde_json::to_value(resp).unwrap_or(Value::Null)
 }
@@ -588,4 +627,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+
+    #[test]
+    fn faucet_reserve_is_atomic_and_released_on_failure() {
+        let l = RateLimiter::new(1.0, 1.0, 3600, false);
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        // first request claims the slot, a parallel second one is refused at once
+        let prev = l.faucet_reserve(ip, 1000).expect("first claim");
+        assert_eq!(prev, None);
+        assert!(l.faucet_reserve(ip, 1000).is_err(), "second parallel claim must wait");
+        // payout failed -> slot is free again
+        l.faucet_release(ip, 1000, prev);
+        assert!(l.faucet_reserve(ip, 1001).is_ok());
+        // after the cooldown a new claim works, a failure restores the old time
+        let prev = l.faucet_reserve(ip, 1001 + 3600).unwrap();
+        assert_eq!(prev, Some(1001));
+        l.faucet_release(ip, 1001 + 3600, prev);
+        assert_eq!(l.faucet_wait(ip, 1001 + 3600), None, "old claim expired, so still free");
+        // loopback without proxy is never limited
+        let lo: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(l.faucet_reserve(lo, 1000).is_ok() && l.faucet_reserve(lo, 1000).is_ok());
+    }
 }

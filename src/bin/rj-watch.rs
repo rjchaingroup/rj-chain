@@ -671,6 +671,9 @@ async fn login(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<Socke
 }
 
 async fn logout(State(app): State<Arc<App>>, h: HeaderMap) -> Response {
+    if !host_ok(&h) || !csrf_ok(&h) {
+        return deny(StatusCode::FORBIDDEN, "forbidden");
+    }
     if let Some(t) = session_of(&h) {
         app.sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&t);
     }
