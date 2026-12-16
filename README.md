@@ -2,6 +2,8 @@
 
 **A layer-1 blockchain that is quantum-safe from block 0.** Every block, transaction and wallet is signed with **ML-DSA-44 (NIST FIPS 204)** – no migration needed when large quantum computers arrive. Written in Rust, native coin **RJC** (8 decimals).
 
+**Who it is for:** RJ Chain is the public post-quantum **test network for developers and wallets** – build and test on post-quantum signatures today, before the large chains switch. **First use case (2027): quantum-safe proof of documents** – only a SHA-256 fingerprint goes on chain, signed with ML-DSA, so the proof stays valid after quantum computers arrive. Signed records already work today (`rj-cli record`). Testnet coins have no value; nothing here is an investment offer.
+
 [Explorer](https://rjchain.pw) · [White Paper](https://rjchain.pw/whitepaper) · [Bitcoin Quantum Risk Checker](https://rjchain.pw/quantum-checker) · [Post-quantum measurements](https://rjchain.pw/quantum-report)
 
 ### Why post-quantum?

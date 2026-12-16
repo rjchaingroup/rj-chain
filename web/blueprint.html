@@ -27,6 +27,7 @@ nav a:hover,nav a:focus-visible{color:var(--ink)}
 .hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:center}
 .lead{font-size:clamp(17px,1.6vw,20px);color:var(--dim)}
 .note{font-size:13px;color:var(--dim)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
 .cta{display:flex;flex-wrap:wrap;gap:12px;margin:22px 0 10px}
 .btn{display:inline-flex;align-items:center;min-height:46px;padding:0 20px;border-radius:10px;font-weight:600;text-decoration:none}
 .btn.p{background:var(--em);color:#03140d}.btn.s{border:1px solid var(--cyan);color:var(--cyan)}
@@ -74,13 +75,13 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
 <body>
-<nav><div class="in"><a href="/" style="color:var(--cyan);font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:16px">RJ Chain</a><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#status">Status</a><a href="#tokenomics">Tokenomics</a><a href="#roadmap">Roadmap</a><a href="#compare">Compare</a><a href="#risks">Risks</a><a href="#join">Join</a><a href="/bug-bounty">Bug bounty</a><a href="/whitepaper">White Paper</a></div></nav>
+<nav><div class="in"><a href="/" style="color:var(--cyan);font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:16px">RJ Chain</a><a href="#problem">Problem</a><a href="#solution">Solution</a><a href="#status">Status</a><a href="#usecases">Use cases</a><a href="#tokenomics">Tokenomics</a><a href="#roadmap">Roadmap</a><a href="#compare">Compare</a><a href="#risks">Risks</a><a href="#join">Join</a><a href="/bug-bounty">Bug bounty</a><a href="/whitepaper">White Paper</a></div></nav>
 
 <header class="band">
  <div class="in hero">
   <div>
-   <h1>A blockchain built to stay secure after quantum computers arrive</h1>
-   <p class="lead">RJ Chain is a layer-1 blockchain where every signature uses ML-DSA, the post-quantum standard NIST FIPS 204, from block 0. Proof of stake with finality, native tokens, DEX, multisig and atomic swaps, and a hard cap of 1,000,000,000 RJC.</p>
+   <h1>The public post-quantum test network for developers and wallets</h1>
+   <p class="lead">RJ Chain is a layer-1 blockchain where every signature uses ML-DSA, the post-quantum standard NIST FIPS 204, from block 0. Proof of stake with finality, native tokens, DEX, multisig and atomic swaps, and a hard cap of 1,000,000,000 RJC. Build and test wallets, tools and apps on post-quantum signatures today, before the large chains switch. Testnet coins have no value.</p>
    <div class="cta"><a class="btn p" href="#join">Run a node or become a validator</a><a class="btn s" href="https://rjchain.pw">Open the explorer</a></div>
    <p class="note">Blueprint based on White Paper v0.6 (6 December 2026). Public test network, not yet mainnet. Values marked as proposal may change.</p>
   </div>
@@ -164,7 +165,19 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
  </div>
 </section>
 
-<section class="band" id="tokenomics">
+<section class="band" id="usecases">
+ <div class="in">
+  <h2>Who it is for: developers now, document proofs in 2027</h2>
+  <p>RJ Chain does not try to be a chain for everything. It has one job today and one clear use case next.</p>
+  <div class="grid">
+   <div class="card"><h3>Today: a post-quantum testnet you can build on</h3><p>For wallet makers, developers, node operators and researchers who want to try post-quantum signatures in a real network now: 2,420-byte ML-DSA signatures in every transaction, block and vote, a browser wallet, JSON-RPC and WebSocket, and measured costs in the <a href="/quantum-report">post-quantum report</a>. Free test RJC from the faucet.</p></div>
+   <div class="card"><h3>2027: quantum-safe proof of documents</h3><p>Prove that a contract, certificate or invoice existed in exactly this form at a given time, and who signed it. Only a fingerprint (SHA-256) of the file goes on chain, the document stays with you. The ML-DSA signature stays valid when quantum computers can break today's signatures. Signed records already work on the testnet (<span class="mono">rj-cli record</span>); a simple tool for files is the goal for 2027. <span class="note">Planned.</span></p></div>
+   <div class="card"><h3>What RJ Chain is not</h3><p>Not an investment and not a bank. The testnet coins have no value. Mainnet comes only after the gates in the roadmap below, with independent validators and a legal review.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="tokenomics">
  <div class="in">
   <h2>1 billion RJC, insiders locked on chain</h2>
   <p>New RJC are created only as block rewards, up to the cap. Part of every fee and slashed stake is burned, so supply can shrink. Founder, team and investors together hold 45 %, all under vesting written into the genesis: locked coins cannot move, stake or vote. <span class="note">Allocation is a proposal.</span></p>
@@ -175,7 +188,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
  </div>
 </section>
 
-<section class="band alt" id="roadmap">
+<section class="band" id="roadmap">
  <div class="in">
   <h2>Five phases, each opened only by a gate</h2>
   <p>Dates are published per phase, not for the whole plan.</p>
@@ -183,7 +196,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
  </div>
 </section>
 
-<section class="band" id="compare">
+<section class="band alt" id="compare">
  <div class="in">
   <h2>How RJ Chain differs</h2>
   <div class="scroll"><table class="stack">
@@ -193,7 +206,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
  </div>
 </section>
 
-<section class="band alt" id="risks">
+<section class="band" id="risks">
  <div class="in">
   <h2>Honest about the risks</h2>
   <p>No external audit has been done. Before mainnet: internal reviews, open code for community review and a <a href="/bug-bounty">bug bounty</a> paid in RJC; an external audit when funding allows. These are the main risks and how they are handled.</p>
@@ -204,7 +217,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
  </div>
 </section>
 
-<section class="band" id="join">
+<section class="band alt" id="join">
  <div class="in">
   <h2>Take part: run a node, become a validator, build</h2>
   <div class="grid">
@@ -233,11 +246,11 @@ const al=[["Staking rewards","paid per block over 3 years",30,"k"],["Founder and
 document.getElementById('alloc').innerHTML=al.map(([n,s,p,c])=>`<div class="bar"><div class="t">${n}<small>${s}</small></div><div class="track"><div class="fill ${c}" style="width:${Math.max(p/30*100,9)}%">${p} % · ${p*10} M</div></div></div>`).join('');
 const em=[["Year 1","336,621 RJC per day",122.95],["Year 2","269,297 RJC per day",98.36],["Year 3","215,437 RJC per day",78.69]];
 document.getElementById('emis').innerHTML=em.map(([n,s,v])=>`<div class="bar"><div class="t">${n}<small>${s}</small></div><div class="track"><div class="fill k" style="width:${v/122.95*100}%">${v} M RJC</div></div></div>`).join('');
-const rm=[["done","Testnets 1 and 2","Done, November 2026. Post-quantum signatures, BFT finality, tokens, records, explorer and wallet, observer nodes.","Gate passed: internal security review closed"],["next","Testnet 3","Next. Proof of stake, delegation, slashing, vesting, emission, fee burn, DEX, multisig, atomic swaps, governance.","Gate: at least 4 independent validators, 99 % uptime over 4 weeks, monitoring alerts live"],["","Security review and bridges","Internal reviews, community review and a bug bounty (external audit when funding allows); bridges only after their own external audit: TRON, then Ethereum, BNB Chain and Solana.","Gate: no open critical findings, MiCA legal review done, allocation and emission final"],["","Mainnet","New genesis with the final allocation; at least 10 independent validators on at least 3 hosting providers.","Gate: mainnet stable, bridges audited"],["","Ecosystem","Wallets, exchange listings, DEX liquidity, grants; research into light clients and signature aggregation.",""]];
+const rm=[["done","Testnets 1 and 2","Done, November 2026. Post-quantum signatures, BFT finality, tokens, records, explorer and wallet, observer nodes.","Gate passed: internal security review closed"],["next","Testnet 3","Next. Proof of stake, delegation, slashing, vesting, emission, fee burn, DEX, multisig, atomic swaps, governance.","Gate: at least 4 independent validators, 99 % uptime over 4 weeks, monitoring alerts live"],["","Security review and bridges","Internal reviews, community review and a bug bounty (external audit when funding allows); bridges only after their own external audit: TRON, then Ethereum, BNB Chain and Solana.","Gate: no open critical findings, MiCA legal review done, allocation and emission final"],["","Mainnet","New genesis with the final allocation; at least 10 independent validators on at least 3 hosting providers.","Gate: mainnet stable, bridges audited"],["","Ecosystem","First use case: quantum-safe document proofs (2027). Wallets, exchange listings, DEX liquidity, grants; research into light clients and signature aggregation.",""]];
 document.getElementById('rm').innerHTML=rm.map(([c,t,d,g],i)=>`<div class="step ${c}"><div class="dot">${i+1}</div><div><h3>${t}</h3><p>${d}</p>${g?`<span class="gate">${g}</span>`:''}</div></div>`).join('');
-const cm=[["Bitcoin","ECDSA, Schnorr","Largest network; post-quantum move under discussion, needs a soft fork and coin migration"],["Ethereum","ECDSA, BLS","General smart contracts; post-quantum migration on the research roadmap"],["Algorand","Ed25519","Uses Falcon for state proofs, not for account signatures"],["QRL","XMSS","Post-quantum since 2018, but keys sign a limited number of times and must track state"],["RJ Chain","ML-DSA-44 everywhere","Stateless standard post-quantum signatures from block 0, PoS with finality, native DEX, multisig and swaps without contracts"]];
+const cm=[["Bitcoin","ECDSA, Schnorr","Largest network; post-quantum move under discussion, needs a soft fork and coin migration"],["Ethereum","ECDSA, BLS","General smart contracts; post-quantum migration in progress (public devnets since December 2026), existing accounts must move"],["Algorand","Ed25519","Uses Falcon for state proofs, not for account signatures"],["QRL","XMSS","Post-quantum since 2018, but keys sign a limited number of times and must track state"],["RJ Chain","ML-DSA-44 everywhere","Stateless standard post-quantum signatures from block 0, PoS with finality, native DEX, multisig and swaps without contracts"]];
 document.getElementById('cmp').innerHTML=cm.map(([a,b,c])=>`<tr class="${a==='RJ Chain'?'us':''}"><td>${a}</td><td>${b}</td><td>${c}</td></tr>`).join('');
-const rk=[["Few validators, run by the project","Recruit independent operators; mainnet only after the roadmap gates"],["Bugs in new code","Tests, fuzzing, internal reviews, community review and bug bounty before mainnet"],["Larger signatures limit throughput","Binary formats, parallel verification, byte limit per block, research into aggregation"],["Weakness found in ML-DSA","NIST standard with years of public analysis; planned parameter upgrade path"],["Bridge hacks","Atomic swaps first; bridges only with threshold multisig and audit"],["45 % for insiders","Long vesting enforced on chain, published addresses, locked coins carry no votes"],["Low adoption","Clear use cases, grants, easy wallet and one-line node install"],["Regulatory change","Legal review before any sale, transparent design"]];
+const rk=[["Few validators, run by the project: at launch the team holds most of the stake","Recruit independent operators; mainnet only after the roadmap gates (at least 10 independent validators)"],["Bugs in new code","Tests, fuzzing, internal reviews, community review and bug bounty before mainnet"],["Larger signatures limit throughput","Binary formats, parallel verification, byte limit per block, research into aggregation"],["Weakness found in ML-DSA","NIST standard with years of public analysis; planned parameter upgrade path"],["Bridge hacks","Atomic swaps first; bridges only with threshold multisig and audit"],["Bridged RJC is not post-quantum","Wrapped RJC on another chain (for example TRON) is only as safe as that chain\u2019s elliptic-curve signatures; this is stated wherever a bridge is offered"],["45 % for insiders","Long vesting enforced on chain, published addresses, locked coins carry no votes"],["Low adoption","A clear focus: developer testnet now, quantum-safe document proofs as the first use case in 2027; easy wallet and one-line node install"],["Regulatory change","Legal review before any sale, transparent design"]];
 document.getElementById('rk').innerHTML=rk.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
 document.getElementById('cp').addEventListener('click',async e=>{try{await navigator.clipboard.writeText(document.getElementById('cmd').textContent);e.target.textContent='Copied'}catch(_){e.target.textContent='Select and copy'}});
 }
