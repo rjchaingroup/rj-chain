@@ -10,7 +10,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  NET: rj-testnet-2
+  NET: rj-testnet-3
 
 jobs:
   # unit tests on every OS
@@ -80,7 +80,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --bin rj-chain
-      - name: join rj-testnet-2 and sync from rjchain.pw
+      - name: join rj-testnet-3 and sync from rjchain.pw
         run: |
           B=./target/release/rj-chain
           $B --data node join --genesis networks/$NET/genesis.json --expect-hash "$(cat networks/$NET/genesis.hash)"
