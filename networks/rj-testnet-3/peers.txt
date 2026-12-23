@@ -1,0 +1,2 @@
+# Public nodes of rj-testnet-3 (one URL per line)
+https://rjchain.pw
