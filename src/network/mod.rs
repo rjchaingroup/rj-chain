@@ -189,11 +189,18 @@ fn now_ms() -> i64 {
 async fn pull_votes(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, info: &Value) -> Result<(), String> {
     let cp = |k: &str| serde_json::from_value::<Checkpoint>(info["finality"][k].clone()).ok();
     let (Some(pj), Some(pf)) = (cp("justified"), cp("finalized")) else { return Ok(()) }; // older peer
-    let (mj, mf) = {
+    let (mj, mf, my_h) = {
         let n = lock(node);
-        (n.finality.justified, n.finality.finalized)
+        (n.finality.justified, n.finality.finalized, n.chain.height())
     };
     if pj.epoch <= mj.epoch && pf.epoch <= mf.epoch {
+        return Ok(());
+    }
+    // FIX 2026-12-25: votes for blocks above our height cannot be weighed yet (PoS: has_quorum needs
+    // the block), so a fresh node rejected the peer's certificate and, because the peer was marked as
+    // pulled below, never asked again – it stayed at final 0 until the next new block. Fetch the
+    // blocks first; the votes are pulled in a later round once we hold the peer's final block.
+    if pf.height > my_h {
         return Ok(());
     }
     {
