@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-NET=${NET:-rj-testnet-2}   # NET=rj-testnet-3 scripts/make-release.sh after the genesis ceremony
+NET=${NET:-rj-testnet-3}
 BASE="${BASE:-https://rjchain.pw/dl}"; BASE="${BASE%/}"
 rm -rf dist && mkdir -p dist/$NET
 declare -A SHA
@@ -37,7 +37,10 @@ sed -e "s|@BASE@|$BASE|g" -e "s/@GENESIS_HASH@/$GH/" -e "s/@SHA_X86_64@/${SHA[x8
     -e "s/@SHA_X86_64_MACOS@/${SHA[mac_x86_64]}/" -e "s/@SHA_AARCH64_MACOS@/${SHA[mac_aarch64]}/" \
     -e "s/^VERSION=\".*\"/VERSION=\"$VER\"/" -e "s/^NETWORK=\".*\"/NETWORK=\"$NET\"/" scripts/install.sh > dist/install.sh
 sed -e "s|@BASE@|$BASE|g" -e "s/@GENESIS_HASH@/$GH/" -e "s/@SHA_WIN64@/${SHA[win64]}/" \
-    -e "s/^\$Version     = \".*\"/\$Version     = \"$VER\"/" scripts/install.ps1 > dist/install.ps1
+    -e "s/^\$Version     = \".*\"/\$Version     = \"$VER\"/" -e "s/^\$Network     = \".*\"/\$Network     = \"$NET\"/" \
+    -e "s/(rj-testnet-[0-9]*)/($NET)/" scripts/install.ps1 > dist/install.ps1
+grep -q "^\$Network     = \"$NET\"" dist/install.ps1 || { echo "install.ps1: network not set to $NET" >&2; exit 1; }
+grep -q "^NETWORK=\"$NET\"" dist/install.sh || { echo "install.sh: network not set to $NET" >&2; exit 1; }
 chmod 644 dist/install.sh dist/install.ps1
 (cd dist && sha256sum install.sh install.ps1 rj-chain-*.tar.gz rj-chain-*.zip > SHA256SUMS)
 echo "dist/ ready (v$VER) for $BASE:"; ls -la dist dist/$NET

@@ -1,5 +1,5 @@
 #!/bin/sh
-# RJ Chain – one-line install of an observer node for rj-testnet-2 (Linux and macOS).
+# RJ Chain – one-line install of an observer node for rj-testnet-3 (Linux and macOS).
 #
 #   curl -sSfL @BASE@/install.sh | sh
 #
@@ -15,7 +15,7 @@
 set -eu
 
 VERSION="0.5.0"
-NETWORK="rj-testnet-2"
+NETWORK="rj-testnet-3"
 GENESIS_HASH="@GENESIS_HASH@"
 SHA_X86_64="@SHA_X86_64@"
 SHA_AARCH64="@SHA_AARCH64@"

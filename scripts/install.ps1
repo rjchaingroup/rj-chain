@@ -1,4 +1,4 @@
-# RJ Chain – one-line install of an observer node on Windows (rj-testnet-2).
+# RJ Chain – one-line install of an observer node on Windows (rj-testnet-3).
 #
 #   irm @BASE@/install.ps1 | iex
 #
@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $Version     = "0.0.0"
-$Network     = "rj-testnet-2"
+$Network     = "rj-testnet-3"
 $GenesisHash = "@GENESIS_HASH@"
 $ShaWin64    = "@SHA_WIN64@"
 $Base        = if ($env:RJ_BASE) { $env:RJ_BASE.TrimEnd('/') } else { "@BASE@" }

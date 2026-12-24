@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds rj-chain and starts an observer node for rj-testnet-2.
+# Builds rj-chain and starts an observer node for rj-testnet-3.
 # Usage: scripts/join-testnet.sh [DATA_DIR] [PEER_URL ...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NET=networks/rj-testnet-2
-DATA="${1:-$HOME/.rj-chain/rj-testnet-2}"; shift || true
+NET=networks/rj-testnet-3
+DATA="${1:-$HOME/.rj-chain/rj-testnet-3}"; shift || true
 cargo build --release --locked
 BIN=./target/release/rj-chain
 if [ ! -f "$DATA/genesis.json" ]; then
