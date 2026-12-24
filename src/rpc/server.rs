@@ -223,6 +223,8 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
         .route("/whitepaper", get(|h: HeaderMap| async move { download(h, "RJ-Chain-Whitepaper.pdf".into()).await }))
         .route("/blueprint", get(blueprint))
         .route("/bug-bounty", get(bug_bounty))
+        .route("/robots.txt", get(robots_txt))
+        .route("/sitemap.xml", get(sitemap_xml))
         .route("/install.sh", get(|h: HeaderMap| async move { download(h, "install.sh".into()).await }))
         .route("/install.ps1", get(|h: HeaderMap| async move { download(h, "install.ps1".into()).await }))
         .route("/dl/*path", get(|h: HeaderMap, axum::extract::Path(p): axum::extract::Path<String>| async move { download(h, p).await }))
@@ -362,6 +364,32 @@ async fn blueprint(headers: HeaderMap) -> Response {
 
 async fn bug_bounty(headers: HeaderMap) -> Response {
     static_page(&headers, BUG_BOUNTY_HTML, "'none'")
+}
+
+/// Public pages for search engines. The URLs are absolute and name rjchain.pw like the pages'
+/// canonical links do, so a sitemap served by another node still points at the public site.
+const SITEMAP_PAGES: &[&str] = &["/", "/blueprint", "/bug-bounty", "/quantum-checker", "/quantum-report", "/whitepaper"];
+const SITE_URL: &str = "https://rjchain.pw";
+
+fn plain_page(headers: &HeaderMap, content_type: &'static str, body: String) -> Response {
+    if !host_allowed(headers) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response()
+}
+
+async fn robots_txt(headers: HeaderMap) -> Response {
+    let body = format!("User-agent: *\nDisallow: /rpc\nDisallow: /ws\nDisallow: /bin/\nDisallow: /metrics\nAllow: /\n\nSitemap: {}/sitemap.xml\n", SITE_URL);
+    plain_page(&headers, "text/plain; charset=utf-8", body)
+}
+
+async fn sitemap_xml(headers: HeaderMap) -> Response {
+    let mut body = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+    for p in SITEMAP_PAGES {
+        body.push_str(&format!("  <url><loc>{}{}</loc></url>\n", SITE_URL, p));
+    }
+    body.push_str("</urlset>\n");
+    plain_page(&headers, "application/xml; charset=utf-8", body)
 }
 
 async fn btc_derive_js(headers: HeaderMap) -> Response {
