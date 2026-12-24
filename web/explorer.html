@@ -515,9 +515,30 @@ footer{position:relative;z-index:1;text-align:center;color:var(--muted);font:12p
         '<div class="hud hud-val" aria-label="Validators">' + dock + '</div>' +
         '<div class="hint">Each new block flies from its validator into the core</div></section>' +
       '<div class="glass dock" id="hStats"></div>' +
-      '<div class="grid2"><div id="hBlocks"></div><div id="hTop"></div></div><div id="hRecs"></div>';
+      '<div class="grid2"><div id="hBlocks"></div><div id="hTop"></div></div><div id="hRecs"></div>' + joinCard();
     orbit = startOrbit($('orb'), i.authorities);
+    Array.prototype.forEach.call(document.querySelectorAll('.jcp'), function (b) {
+      b.onclick = function () {
+        var t = $(b.dataset.c).textContent, no = function () { b.textContent = 'Select and copy'; };
+        // no clipboard API on plain http (a node opened by its LAN IP)
+        if (!navigator.clipboard) return no();
+        navigator.clipboard.writeText(t).then(function () { b.textContent = '✓ Copied'; }, no);
+      };
+    });
     homeHead = -1;
+  }
+  // "Run a node" box with the one-line installs (not on a node opened locally: it already runs one)
+  function joinCard() {
+    if (/^(127\.|localhost$|\[::1\]$)/.test(location.hostname)) return '';
+    var cmd = function (id, label, c) {
+      return '<div style="margin-top:12px"><div class="k" style="margin-bottom:6px">' + label + '</div>' +
+        '<div style="position:relative"><pre id="' + id + '" style="padding-right:96px;white-space:pre-wrap;word-break:break-all">' + esc(c) + '</pre>' +
+        '<button type="button" class="btn jcp" data-c="' + id + '" style="position:absolute;top:6px;right:6px;padding:8px 12px;font-size:11px">Copy</button></div></div>';
+    };
+    return card('Run a node', '⬡', '<p class="small dim">Verify every block yourself as an observer node – no staking, no admin rights, ~10 MB of RAM. Read any install script before running it.</p>' +
+      cmd('jLin', 'Linux / macOS (terminal)', 'curl -fsSL https://rjchain.pw/install.sh | sh') +
+      cmd('jWin', 'Windows (PowerShell)', 'irm https://rjchain.pw/install.ps1 | iex') +
+      '<p class="small dim" style="margin-top:12px">Update: run the same command again. Source and build-it-yourself: <a href="https://github.com/rjchaingroup/rj-chain" rel="noopener">github.com/rjchaingroup/rj-chain</a></p>', ' id="hJoin"');
   }
   // finality: newest final block (null = node without finality support)
   var FIN = null;
