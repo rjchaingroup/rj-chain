@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -94,12 +94,13 @@ jobs:
           done
           cat node.log; exit 1
 
-  # macOS binaries (cannot be cross-built from Linux: Apple SDK needed)
+  # macOS binaries (cannot be cross-built from Linux: Apple SDK needed). Intel runner since 24 Dec 2026:
+  # GitHub had no macos-latest (arm64) capacity for days; the arm64 binary is cross-built here.
   macos-build:
     needs: test
     # run unless a test really failed (a job GitHub could not start for lack of runners does not block)
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,7 +127,7 @@ jobs:
   # full installer run on a fresh Mac: install → node runs (launchd) → uninstall
   macos-installer:
     needs: macos-build
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

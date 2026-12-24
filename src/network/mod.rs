@@ -196,7 +196,7 @@ async fn pull_votes(node: &Arc<Mutex<Node>>, peers: &Peers, peer: &str, info: &V
     if pj.epoch <= mj.epoch && pf.epoch <= mf.epoch {
         return Ok(());
     }
-    // FIX 2026-12-25: votes for blocks above our height cannot be weighed yet (PoS: has_quorum needs
+    // FIX 2026-12-24: votes for blocks above our height cannot be weighed yet (PoS: has_quorum needs
     // the block), so a fresh node rejected the peer's certificate and, because the peer was marked as
     // pulled below, never asked again – it stayed at final 0 until the next new block. Fetch the
     // blocks first; the votes are pulled in a later round once we hold the peer's final block.
