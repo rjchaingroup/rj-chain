@@ -15,6 +15,8 @@
 set -eu
 
 VERSION="0.5.0"
+# Set by make-release.sh when the macOS build is from an older release (empty = same as VERSION)
+MACOS_VERSION=""
 NETWORK="rj-testnet-3"
 GENESIS_HASH="@GENESIS_HASH@"
 SHA_X86_64="@SHA_X86_64@"
@@ -86,6 +88,7 @@ case "$PLAT-$ARCH" in
   linux-x86_64) SHA="$SHA_X86_64" ;; linux-aarch64) SHA="$SHA_AARCH64" ;;
   macos-x86_64) SHA="$SHA_X86_64_MACOS" ;; macos-aarch64) SHA="$SHA_AARCH64_MACOS" ;;
 esac
+if [ "$PLAT" = macos ] && [ -n "$MACOS_VERSION" ]; then VERSION="$MACOS_VERSION"; fi
 case "$SHA" in ""|@*) die "No $PLAT build for $ARCH in this release yet – please try again later." ;; esac
 if have curl; then fetch() { curl -sSfL --retry 3 -o "$2" "$1"; }
 elif have wget; then fetch() { wget -q -O "$2" "$1"; }
