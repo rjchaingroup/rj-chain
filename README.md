@@ -1,5 +1,7 @@
 # RJ Chain
 
+[![CI](https://github.com/rjchaingroup/rj-chain/actions/workflows/ci.yml/badge.svg?branch=testnet-3)](https://github.com/rjchaingroup/rj-chain/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/rjchaingroup/rj-chain)](https://github.com/rjchaingroup/rj-chain/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Network](https://img.shields.io/badge/network-rj--testnet--3-00f0ff)](https://rjchain.pw) [![Signatures](https://img.shields.io/badge/signatures-ML--DSA--44%20(FIPS%20204)-a855f7)](https://csrc.nist.gov/pubs/fips/204/final)
+
 **A layer-1 blockchain that is quantum-safe from block 0.** Every block, transaction and wallet is signed with **ML-DSA-44 (NIST FIPS 204)** – no migration needed when large quantum computers arrive. Written in Rust, native coin **RJC** (8 decimals).
 
 **Who it is for:** RJ Chain is the public post-quantum **test network for developers and wallets** – build and test on post-quantum signatures today, before the large chains switch. **First use case (2027): quantum-safe proof of documents** – only a SHA-256 fingerprint goes on chain, signed with ML-DSA, so the proof stays valid after quantum computers arrive. Signed records already work today (`rj-cli record`). Testnet coins have no value; nothing here is an investment offer.
@@ -26,7 +28,7 @@ Also from the RJ Chain team: the **[Bitcoin Quantum Risk Checker](https://rjchai
 - Transfers with fees, signed data **records** (timestamped proofs)
 - **Hash time locks (HTLC)**: SHA-256 + time lock, Bitcoin-compatible – the base for atomic swaps (active on `rj-testnet-3` since block 0)
 - **Tokens**: anyone can create a token (symbol, name, decimals, supply, optionally mintable) and send, mint or burn it – fees are paid in RJC
-- **New in testnet-3** (branch `testnet-3`, not live yet):
+- **New in testnet-3** (live on `rj-testnet-3` since 23 December 2026):
   - **Proof of Stake**: bond RJC (`stake`/`unstake`/`withdraw`), stake-weighted slots, finality needs > 2/3 of the stake, validator set changes every era, offline validators become inactive
   - **Slashing**: anyone can submit proof of double votes or double blocks – 50 % of the stake is taken (10 % to the reporter, the rest burned); nodes never sign two blocks for one slot (`signed_slot.txt`)
   - **Multisig wallets**: m-of-n owners, proposals with expiry, owner changes, unique references (bridge payouts)
@@ -53,7 +55,12 @@ curl -sSfL https://rjchain.pw/install.sh | sh
 irm https://rjchain.pw/install.ps1 | iex
 ```
 
-> **macOS:** the current release (0.6.0) has no macOS build yet – the installer stops with a clear message. Build from source in the meantime (`cargo build --release`) or wait for the next release.
+**macOS** (Apple Silicon or Intel):
+```bash
+curl -sSfL https://rjchain.pw/install.sh | sh
+```
+
+> **macOS:** the installer currently installs version 0.7.2 on macOS (a newer macOS build follows); it syncs with `rj-testnet-3` like the other platforms. You can also build from source (`cargo build --release`).
 >
 > **Windows SmartScreen / Defender:** the binaries are not code-signed yet, so Windows may warn the first time `rj-chain.exe` starts. The installer checks the SHA-256 of the download against the value built into the script; you can compare it with [`SHA256SUMS`](https://rjchain.pw/dl/SHA256SUMS).
 
@@ -138,7 +145,7 @@ RPC listens on `127.0.0.1` by default. To serve it publicly, put a reverse proxy
 |---|---|---|
 | `RJ_CHAIN_HOSTS` | – | public host names allowed in the `Host` header, e.g. `testnet.example.org` (DNS-rebinding protection). The fixed IP given to `--rpc` (e.g. a private network address) is always allowed |
 | `RJ_TRUST_PROXY` | off | `1` / `cloudflare` = client IP from `CF-Connecting-IP`; `xff` = from `X-Real-IP` / last `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
-| `RJ_TRUST_PROXY_FROM` | – | proxies besides `127.0.0.1`/`::1` whose headers are believed, e.g. `172.17.0.1` (Docker bridge) or `10.0.0.0/24` (IPs or CIDRs, comma-separated) |
+| `RJ_TRUST_PROXY_FROM` | – | (from v0.7.4) proxies besides `127.0.0.1`/`::1` whose headers are believed, e.g. `172.17.0.1` (Docker bridge) or `10.0.0.0/24` (IPs or CIDRs, comma-separated) |
 | `RJ_RPC_RATE` | `20` | requests per second per IP (`0` = off) |
 | `RJ_RPC_BURST` | `100` | short burst per IP |
 | `RJ_FAUCET_IP_COOLDOWN` | `3600` | seconds between faucet payouts per IP and per address (max. 10 per minute) |
