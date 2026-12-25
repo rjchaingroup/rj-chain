@@ -169,6 +169,31 @@ mod opt_hex {
     }
 }
 
+/// Sorted state entries and every level of their Merkle tree (level 0 = leaves, last = root).
+/// Built once per block by the RPC cache, so proofs need no rehashing (`prove_in`).
+pub fn tree(c: &Blockchain) -> (Vec<(Vec<u8>, Vec<u8>)>, Vec<Vec<Hash>>) {
+    let e = entries(c);
+    let mut levels = vec![leaves(&e)];
+    while levels.last().map_or(0, |l| l.len()) > 1 {
+        let l = levels.last().expect("non-empty");
+        let next: Vec<Hash> = l.chunks(2).map(|ch| inner(&ch[0], ch.get(1).unwrap_or(&ch[0]))).collect();
+        levels.push(next);
+    }
+    (e, levels)
+}
+
+/// Same proof as `prove`, from a tree built by `tree`
+pub fn prove_in(entries: &[(Vec<u8>, Vec<u8>)], levels: &[Vec<Hash>], k: &[u8]) -> Option<Proof> {
+    let i = entries.binary_search_by(|x| x.0.as_slice().cmp(k)).ok()?;
+    let mut path = Vec::new();
+    let mut idx = i;
+    for l in levels.iter().take(levels.len().saturating_sub(1)) {
+        path.push(if idx % 2 == 0 { *l.get(idx + 1).unwrap_or(&l[idx]) } else { l[idx - 1] });
+        idx /= 2;
+    }
+    Some(Proof { key: k.to_vec(), value: Some(entries[i].1.clone()), index: i as u64, leaves: entries.len() as u64, path })
+}
+
 /// Sibling hashes for leaf `index` (same pairing as merkle_root: an odd last node pairs with itself)
 fn path(mut level: Vec<Hash>, mut index: usize) -> Vec<Hash> {
     let mut out = Vec::new();

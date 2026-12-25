@@ -16,7 +16,7 @@ use super::types::{RpcRequest, RpcResponse};
 use crate::blockchain::{Block, Record, Transaction};
 use crate::crypto::{address_to_string, public_key_to_address};
 use crate::node::Node;
-use crate::{Address, Hash};
+use crate::Hash;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -181,7 +181,8 @@ pub fn faucet_error(id: Value, msg: String) -> RpcResponse {
 }
 
 /// Most transactions per sendRawTransactions call
-pub const MAX_BATCH_TXS: usize = 500;
+/// = network::GOSSIP_BATCH, the most a node sends in one call (was 500: up to 500 ML-DSA checks for one request)
+pub const MAX_BATCH_TXS: usize = 200;
 
 pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcResponse {
     let id = req.id.clone();
@@ -246,7 +247,7 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
                 "headHash": head.hash.to_hex(),
                 "headTimestamp": head.timestamp,
                 "genesisHash": c.blocks[0].hash.to_hex(),
-                "totalSupply": c.total_supply().to_string(),
+                "totalSupply": n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner()).snapshot(c).total_supply.to_string(),
                 "maxSupply": crate::units::MAX_SUPPLY.to_string(),
                 "decimals": c.genesis.decimals,
                 "symbol": "RJC",
@@ -294,7 +295,9 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             let Some(a) = parse_address(param(p, "address", 0)) else {
                 return RpcResponse::error(id, INVALID_PARAMS, "address missing or invalid");
             };
-            match crate::blockchain::state::prove(c, &crate::blockchain::state::account_key(&a)) {
+            let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let tree = cache.tree(c);
+            match crate::blockchain::state::prove_in(&tree.entries, &tree.levels, &crate::blockchain::state::account_key(&a)) {
                 Some(pr) => {
                     let (balance, nonce) = pr.value.as_deref().and_then(crate::blockchain::state::account_value).unwrap_or((0, 0));
                     RpcResponse::success(id, json!({
@@ -403,17 +406,10 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             // neueste zuerst; params: { kind?: "signal", limit?: 1..200 }
             let limit = param(p, "limit", 1).and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 200) as usize;
             let kind = param(p, "kind", 0).and_then(|v| v.as_str()).map(|s| s.to_string());
-            let mut out = Vec::new();
-            'outer: for b in n.chain.blocks.iter().rev() {
-                for r in b.records.iter().rev() {
-                    if kind.as_ref().map_or(true, |k| &r.kind == k) {
-                        out.push(record_json(b, r));
-                        if out.len() >= limit {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
+            let c = &n.chain;
+            let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let out: Vec<Value> = cache.index(c).records(kind.as_deref()).take(limit)
+                .filter_map(|(bi, ri)| { let b = c.blocks.get(bi as usize)?; Some(record_json(b, b.records.get(ri as usize)?)) }).collect();
             RpcResponse::success(id, json!({ "records": out }))
         }
         "getTransaction" => match parse_hash(param(p, "hash", 0)) {
@@ -431,15 +427,11 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             Some(a) => {
                 let limit = param(p, "limit", 1).and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 200) as usize;
                 let mut out: Vec<Value> = n.mempool_txs.iter().filter(|t| t.from == a || t.to == a).map(|t| tx_json(None, t)).collect();
-                'scan: for b in n.chain.blocks.iter().rev() {
-                    for t in b.transactions.iter().rev() {
-                        if out.len() >= limit {
-                            break 'scan;
-                        }
-                        if t.from == a || t.to == a {
-                            out.push(tx_json(Some(b), t));
-                        }
-                    }
+                if out.len() < limit {
+                    let c = &n.chain;
+                    let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+                    let need = limit - out.len();
+                    out.extend(cache.index(c).address_txs(&a).take(need).filter_map(|(bi, ti)| { let b = c.blocks.get(bi as usize)?; Some(tx_json(Some(b), b.transactions.get(ti as usize)?)) }));
                 }
                 let genesis_alloc: u64 = n.chain.genesis.allocations.iter().filter(|x| x.address == a).map(|x| x.amount).sum();
                 RpcResponse::success(id, json!({
@@ -465,10 +457,10 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         },
         "getTopAccounts" => {
             let limit = param(p, "limit", 0).and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 100) as usize;
-            let mut v: Vec<(&crate::Address, &u64)> = n.chain.balances.iter().filter(|(_, b)| **b > 0).collect();
-            v.sort_by(|x, y| y.1.cmp(x.1).then(x.0.cmp(y.0)));
-            let total = n.chain.total_supply().max(1) as f64;
-            let list: Vec<Value> = v.into_iter().take(limit).map(|(a, b)| json!({ "address": address_to_string(a), "balance": b.to_string(), "share": (*b as f64) / total })).collect();
+            let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let snap = cache.snapshot(&n.chain);
+            let total = snap.total_supply.max(1) as f64;
+            let list: Vec<Value> = snap.top.iter().take(limit).map(|(a, b)| json!({ "address": address_to_string(a), "balance": b.to_string(), "share": (*b as f64) / total })).collect();
             RpcResponse::success(id, json!({ "accounts": list }))
         }
         "getFaucetInfo" => match &n.faucet {
@@ -480,11 +472,13 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
         },
         "getTokens" => {
             let c = &n.chain;
+            let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+            let snap = cache.snapshot(c);
             let mut list: Vec<&crate::blockchain::chain::TokenInfo> = c.tokens.values().collect();
             list.sort_by(|a, b| a.created_height.cmp(&b.created_height).then(a.symbol.cmp(&b.symbol)));
             let v: Vec<Value> = list.iter().map(|t| {
                 let mut j = serde_json::to_value(t).unwrap_or(Value::Null);
-                j["holders"] = json!(c.token_holders(&t.symbol));
+                j["holders"] = json!(snap.holders(&t.symbol).len());
                 j
             }).collect();
             RpcResponse::success(id, json!({ "tokens": v }))
@@ -651,11 +645,10 @@ pub fn handle_rpc_request(node: &Arc<Mutex<Node>>, req: RpcRequest) -> RpcRespon
             let c = &n.chain;
             match c.tokens.get(&sym) {
                 Some(t) => {
-                    let mut holders: Vec<(Address, u64)> = c.token_balances.iter()
-                        .filter(|((s, _), amt)| *s == sym && **amt > 0).map(|((_, a), amt)| (*a, *amt)).collect();
-                    holders.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                    let mut cache = n.rpc_cache.lock().unwrap_or_else(|p| p.into_inner());
+                    let holders = cache.snapshot(c).holders(&sym);
                     let count = holders.len();
-                    let top: Vec<Value> = holders.into_iter().take(50)
+                    let top: Vec<Value> = holders.iter().take(50)
                         .map(|(a, amt)| json!({ "address": address_to_string(&a), "balance": amt.to_string() })).collect();
                     let mut j = serde_json::to_value(t).unwrap_or(Value::Null);
                     j["holders"] = json!(count);

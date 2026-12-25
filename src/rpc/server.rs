@@ -18,6 +18,8 @@ use std::time::Instant;
 
 /// Größte RPC-Anfrage (submitBlocks schickt bis zu ~2 MB, ein einzelner Block kann größer sein)
 pub const RPC_BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Size step of the pre-parse rate check (`RateLimiter::admit`)
+pub const ADMIT_CHUNK: usize = 512 * 1024;
 
 /// Block-Explorer (eine Datei, wird beim Bauen eingebettet)
 const EXPLORER_HTML: &str = include_str!("../../web/explorer.html");
@@ -38,8 +40,10 @@ const BTC_DERIVE_JS: &str = include_str!("../../web/vendor/rj-btc-derive.js");
 ///   RJ_FAUCET_IP_COOLDOWN  Sekunden zwischen Faucet-Auszahlungen pro IP (Standard 3600)
 ///   RJ_TRUST_PROXY=1 (or "cloudflare") client IP from CF-Connecting-IP only;
 ///   RJ_TRUST_PROXY=xff client IP from X-Real-IP or the LAST X-Forwarded-For entry (own nginx etc.).
-///   Proxy headers are only believed when the connection itself comes from loopback/a private
-///   network (the local tunnel/proxy) – a direct client can never choose its own IP.
+///   Proxy headers are only believed when the connection itself comes from loopback (the local
+///   tunnel/proxy) – a direct client can never choose its own IP. A proxy elsewhere (Docker bridge,
+///   another machine) must be named: RJ_TRUST_PROXY_FROM=172.17.0.1,10.0.0.0/24 (IPs or CIDRs).
+///   Before 0.7.4 every private network was trusted, so any device on the LAN/VPC could fake its IP.
 ///   IPv6 clients are limited per /64 network (one customer line), not per single address.
 pub struct RateLimiter {
     rate: f64,
@@ -47,6 +51,8 @@ pub struct RateLimiter {
     faucet_cooldown: i64,
     trust_proxy: bool,
     xff: bool,
+    /// proxies besides loopback whose headers are believed (RJ_TRUST_PROXY_FROM)
+    proxy_from: Vec<(IpAddr, u8)>,
     buckets: Mutex<HashMap<IpAddr, (f64, Instant)>>,
     faucet: Mutex<HashMap<IpAddr, i64>>,
 }
@@ -64,18 +70,40 @@ impl RateLimiter {
             matches!(std::env::var("RJ_TRUST_PROXY").as_deref(), Ok("1") | Ok("true") | Ok("yes") | Ok("cloudflare") | Ok("xff")),
         )
         .with_xff(matches!(std::env::var("RJ_TRUST_PROXY").as_deref(), Ok("xff")))
+        .with_proxy_from(&std::env::var("RJ_TRUST_PROXY_FROM").unwrap_or_default())
+    }
+    /// Comma-separated IPs or CIDRs; entries that do not parse are reported and skipped
+    pub fn with_proxy_from(mut self, list: &str) -> Self {
+        for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match parse_net(item) {
+                Some(n) => self.proxy_from.push(n),
+                None => eprintln!("⚠️  RJ_TRUST_PROXY_FROM: ignoring \"{}\" (expected an IP or CIDR such as 10.0.0.0/24)", item),
+            }
+        }
+        self
+    }
+    /// The connection comes from a proxy whose headers we believe
+    fn trusted_proxy(&self, peer: IpAddr) -> bool {
+        let peer = canon(peer);
+        peer.is_loopback() || self.proxy_from.iter().any(|&(net, bits)| in_net(peer, net, bits))
+    }
+    /// Text for the start message
+    pub fn proxy_desc(&self) -> String {
+        let mut v = vec!["loopback".to_string()];
+        v.extend(self.proxy_from.iter().map(|(n, b)| format!("{}/{}", n, b)));
+        v.join(", ")
     }
     pub fn with_xff(mut self, xff: bool) -> Self {
         self.xff = xff;
         self
     }
     pub fn new(rate: f64, burst: f64, faucet_cooldown: i64, trust_proxy: bool) -> Self {
-        RateLimiter { rate, burst: burst.max(1.0), faucet_cooldown, trust_proxy, xff: false, buckets: Mutex::new(HashMap::new()), faucet: Mutex::new(HashMap::new()) }
+        RateLimiter { rate, burst: burst.max(1.0), faucet_cooldown, trust_proxy, xff: false, proxy_from: Vec::new(), buckets: Mutex::new(HashMap::new()), faucet: Mutex::new(HashMap::new()) }
     }
 
     /// Echte Client-IP: hinter eigenem Proxy aus dem Header, sonst die Verbindungs-IP
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        if self.trust_proxy && is_local_proxy(peer) {
+        if self.trust_proxy && self.trusted_proxy(peer) {
             let h = if self.xff {
                 headers
                     .get("x-real-ip")
@@ -114,6 +142,37 @@ impl RateLimiter {
 
     pub fn allow(&self, ip: IpAddr) -> bool {
         self.allow_at(ip, Instant::now())
+    }
+
+    /// Gate BEFORE a message is parsed (M3): an IP whose bucket is empty is refused without its
+    /// JSON being read, and large messages pay extra – one token per started 512 KiB above the
+    /// first 512 KiB, so a 32 MiB body costs 64 of the 100 burst tokens. The requests inside are
+    /// still charged one by one afterwards (`allow` in dispatch_one).
+    pub fn admit(&self, ip: IpAddr, bytes: usize) -> bool {
+        self.admit_at(ip, bytes, Instant::now())
+    }
+
+    fn admit_at(&self, ip: IpAddr, bytes: usize, now: Instant) -> bool {
+        if self.exempt(ip) {
+            return true;
+        }
+        let extra = (bytes.saturating_sub(1) / ADMIT_CHUNK) as f64;
+        let mut b = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+        if b.len() > 50_000 {
+            // same memory bound as allow_at: drop full (= long quiet) entries
+            let (rate, burst) = (self.rate, self.burst);
+            b.retain(|_, (t, last)| (*t + now.duration_since(*last).as_secs_f64() * rate) < burst);
+        }
+        let e = b.entry(Self::key(ip)).or_insert((self.burst, now));
+        e.0 = (e.0 + now.duration_since(e.1).as_secs_f64() * self.rate).min(self.burst);
+        e.1 = now;
+        // at least one token must stay for the request itself
+        if e.0 - extra >= 1.0 {
+            e.0 -= extra;
+            true
+        } else {
+            false
+        }
     }
 
     fn allow_at(&self, ip: IpAddr, now: Instant) -> bool {
@@ -191,11 +250,37 @@ impl RateLimiter {
     }
 }
 
-/// The connection comes from the machine itself or a private network (where our proxy runs).
-fn is_local_proxy(ip: IpAddr) -> bool {
+/// IPv4-mapped IPv6 (::ffff:a.b.c.d) as plain IPv4
+fn canon(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private()) || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+/// "10.0.0.0/24", "fd00::/8" or a single IP (= /32 or /128)
+fn parse_net(s: &str) -> Option<(IpAddr, u8)> {
+    let (ip, bits) = match s.split_once('/') {
+        Some((a, b)) => (a.parse::<IpAddr>().ok()?, Some(b.parse::<u8>().ok()?)),
+        None => (s.parse::<IpAddr>().ok()?, None),
+    };
+    let ip = canon(ip);
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let bits = bits.unwrap_or(max);
+    (bits <= max).then_some((ip, bits))
+}
+
+fn in_net(ip: IpAddr, net: IpAddr, bits: u8) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            let m = if bits == 0 { 0 } else { u32::MAX << (32 - bits as u32) };
+            u32::from(a) & m == u32::from(n) & m
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => {
+            let m = if bits == 0 { 0 } else { u128::MAX << (128 - bits as u32) };
+            u128::from(a) & m == u128::from(n) & m
+        }
+        _ => false,
     }
 }
 
@@ -239,7 +324,7 @@ pub async fn start_rpc_server(node: Arc<Mutex<Node>>, addr: &str) -> std::io::Re
     }
     println!("🌐 RPC + Explorer: http://{}  (WebSocket: ws://{}/ws)", addr, addr);
     if limiter.rate > 0.0 {
-        println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { ", IP from proxy header" } else { "" });
+        println!("🛡  Limit: {} requests/s per IP (burst {}), faucet once per {} s and IP{}", limiter.rate, limiter.burst, limiter.faucet_cooldown, if limiter.trust_proxy { format!(", IP from proxy header (trusted: {})", limiter.proxy_desc()) } else { String::new() });
     }
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
@@ -400,13 +485,17 @@ async fn btc_derive_js(headers: HeaderMap) -> Response {
 }
 
 /// Most requests in one JSON-RPC batch (an array of requests)
-pub const MAX_BATCH: usize = 100;
+pub const MAX_BATCH: usize = 50;
 
 async fn rpc_handler(State(st): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     if !host_allowed(&headers) {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
     let ip = st.limiter.client_ip(peer.ip(), &headers);
+    if !st.limiter.admit(ip, body.len()) {
+        RPC_LIMITED.fetch_add(1, Ordering::Relaxed);
+        return (StatusCode::TOO_MANY_REQUESTS, Json(rate_limited_json())).into_response();
+    }
     match dispatch_text(&st, ip, &body).await {
         Some(v) => {
             // a refused single request keeps HTTP 429, so plain HTTP clients can back off
@@ -441,6 +530,15 @@ pub(super) async fn dispatch_text(st: &AppState, ip: IpAddr, body: &[u8]) -> Opt
         }
         v => Some(dispatch_one(st, ip, v).await),
     }
+}
+
+/// Answer for a message refused before parsing (its id is unknown)
+pub(super) fn rate_limited_json() -> Value {
+    serde_json::to_value(RpcResponse::error_data(Value::Null, errors::RATE_LIMITED, "Too many requests – please wait a moment", serde_json::json!({ "retryAfter": 1 }))).unwrap_or(Value::Null)
+}
+
+pub(super) fn count_limited() {
+    RPC_LIMITED.fetch_add(1, Ordering::Relaxed);
 }
 
 fn err_json(id: Value, code: i32, msg: impl Into<String>) -> Value {
@@ -613,6 +711,56 @@ mod tests {
         // a direct (non-local) client can never choose its IP by header
         assert_eq!(cf.client_ip(ip("8.8.8.8"), &h), ip("8.8.8.8"));
         assert_eq!(x.client_ip(ip("2001:db8::1"), &h), ip("2001:db8::1"));
+    }
+
+    #[test]
+    fn proxy_headers_only_from_loopback_or_named_nets() {
+        // M4: before 0.7.4 any private-network peer could set its own client IP
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", "203.0.113.9".parse().unwrap());
+        let cf = RateLimiter::new(1.0, 1.0, 1, true);
+        for lan in ["10.0.0.5", "192.168.1.20", "172.17.0.1", "fd00::5", "::ffff:10.0.0.5"] {
+            assert_eq!(cf.client_ip(ip(lan), &h), ip(lan), "{} must not be trusted by default", lan);
+        }
+        assert_eq!(cf.client_ip(ip("::1"), &h), ip("203.0.113.9"));
+        assert_eq!(cf.client_ip(ip("::ffff:127.0.0.1"), &h), ip("203.0.113.9"));
+        let named = RateLimiter::new(1.0, 1.0, 1, true).with_proxy_from(" 172.17.0.1 , 10.0.0.0/24, fd00::/8, bogus, 10.1.0.0/33");
+        assert_eq!(named.proxy_from.len(), 3, "invalid entries are skipped");
+        assert_eq!(named.client_ip(ip("172.17.0.1"), &h), ip("203.0.113.9"));
+        assert_eq!(named.client_ip(ip("172.17.0.2"), &h), ip("172.17.0.2"));
+        assert_eq!(named.client_ip(ip("10.0.0.200"), &h), ip("203.0.113.9"));
+        assert_eq!(named.client_ip(ip("10.0.1.1"), &h), ip("10.0.1.1"));
+        assert_eq!(named.client_ip(ip("::ffff:10.0.0.7"), &h), ip("203.0.113.9"));
+        assert_eq!(named.client_ip(ip("fd12::1"), &h), ip("203.0.113.9"));
+        assert_eq!(named.client_ip(ip("fe80::1"), &h), ip("fe80::1"));
+        // a named proxy is still ignored while RJ_TRUST_PROXY is off
+        let off = RateLimiter::new(1.0, 1.0, 1, false).with_proxy_from("10.0.0.0/8");
+        assert_eq!(off.client_ip(ip("10.0.0.5"), &h), ip("10.0.0.5"));
+        assert_eq!(named.proxy_desc(), "loopback, 172.17.0.1/32, 10.0.0.0/24, fd00::/8");
+    }
+
+    #[test]
+    fn admit_refuses_before_parsing_and_charges_size() {
+        // M3: the gate in front of serde_json
+        let ip: IpAddr = "203.0.113.9".parse().unwrap();
+        let t = Instant::now();
+        let l = RateLimiter::new(20.0, 100.0, 3600, false);
+        assert!(l.admit_at(ip, 200, t), "small message: free while tokens are left");
+        assert!(l.admit_at(ip, 32 * 1024 * 1024, t), "32 MiB fits once into a full burst");
+        assert!(!l.admit_at(ip, 32 * 1024 * 1024, t), "… but not twice: 64 extra tokens each");
+        // drain the rest, then even a tiny message is refused unparsed
+        while l.allow_at(ip, t) {}
+        assert!(!l.admit_at(ip, 10, t));
+        assert!(l.admit_at(ip, 10, t + std::time::Duration::from_millis(100)), "refills at the normal rate");
+        // exactly one chunk costs nothing extra, one byte more costs one token
+        let c = RateLimiter::new(1.0, 2.0, 3600, false);
+        assert!(c.admit_at(ip, ADMIT_CHUNK, t) && c.admit_at(ip, ADMIT_CHUNK + 1, t) && !c.admit_at(ip, ADMIT_CHUNK + 1, t));
+        // loopback without proxy and rate 0 stay unlimited
+        let lo: IpAddr = "127.0.0.1".parse().unwrap();
+        assert!((0..1000).all(|_| l.admit_at(lo, 32 * 1024 * 1024, t)));
+        let off = RateLimiter::new(0.0, 1.0, 3600, false);
+        assert!((0..1000).all(|_| off.admit_at(ip, 32 * 1024 * 1024, t)));
     }
 
     #[test]

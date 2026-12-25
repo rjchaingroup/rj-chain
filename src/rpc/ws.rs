@@ -286,6 +286,14 @@ async fn run(mut socket: WebSocket, st: AppState, ip: IpAddr) {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                     Some(Ok(_)) => continue,
                 };
+                // refused before the message is parsed (M3)
+                if !st.limiter.admit(ip, text.len()) {
+                    super::server::count_limited();
+                    if socket.send(Message::Text(super::server::rate_limited_json().to_string())).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 let parsed: Option<Value> = serde_json::from_slice(&text).ok();
                 let local = parsed.as_ref().filter(|v| v.is_object()).and_then(|v| subscription_call(v, &mut subs, &mut next));
                 let out = match local {

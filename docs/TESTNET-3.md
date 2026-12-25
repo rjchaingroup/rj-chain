@@ -261,7 +261,8 @@ Node-side only, no genesis change: works on every network.
   16 subscriptions per connection, 4 MB per message; requests count against the normal rate
   limit. A client that reads too slowly gets `{"method":"lagged"}` and should re-read the head.
   The server pings every 30 s so proxies keep the socket open.
-- **Batches**: a JSON array of up to 100 requests, over HTTP and WebSocket.
+- **Batches**: a JSON array of up to 50 requests (100 before v0.7.4), over HTTP and WebSocket;
+  `sendRawTransactions` takes up to 200 transactions (500 before v0.7.4).
 - **Error codes** (same for HTTP and WebSocket; table in `src/rpc/errors.rs`):
 
   | code   | meaning                                                                   |
@@ -307,10 +308,29 @@ upper/lower case of the letters** (same idea as Ethereum EIP-55):
   (burns not subtracted, rebuilt by replay) – the cap check no longer walks all accounts per block.
 - **Client IP behind a proxy:** `RJ_TRUST_PROXY=1` (or `cloudflare`) now reads **only**
   `CF-Connecting-IP`; `RJ_TRUST_PROXY=xff` reads `X-Real-IP` or the last `X-Forwarded-For` entry
-  (own nginx). Headers are believed only when the connection comes from loopback/a private network,
-  so a client that reaches the node directly cannot pick its own IP.
+  (own nginx). Headers are believed only when the connection comes from loopback (since v0.7.4;
+  before: any private network) or from a proxy named in `RJ_TRUST_PROXY_FROM`, so a client that
+  reaches the node directly cannot pick its own IP.
 - **IPv6 rate limits per /64:** RPC rate limit, faucet cooldown and WebSocket connections per IP
   count a whole IPv6 /64 network as one client (an attacker usually owns a /64 = 2^64 addresses).
+
+## Security fixes in v0.7.4 (from the DeepSeek review)
+
+- **M3 – rate limit before parsing:** every HTTP or WebSocket message passes the rate limit
+  *before* its JSON is read. An IP that used up its tokens is refused unread (HTTP 429, `-32005`).
+  Large messages cost more: one extra token per started 512 KiB above the first 512 KiB (a 32 MiB
+  body = 64 of the 100 burst tokens). Batches: 50 requests (was 100), `sendRawTransactions` 200
+  transactions (was 500 – up to 500 ML-DSA checks for one token).
+- **M2 – no full scans under the node lock:** `getAddressTxs` and `getRecords` use an index (per
+  address, per record kind) that new blocks extend and a fork switch rebuilds. `getStateProof`,
+  `getTopAccounts`, the total supply in `getChainInfo` and the token holder counts are computed
+  once per block instead of on every call. Answers are unchanged (tests compare them with the old
+  full scans, and against a 0.7.3 node on testnet-3).
+- **M4 – trusted proxies:** proxy headers (`CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For`) are
+  believed only from loopback. Before, any address of a private network was trusted, so any device
+  in the same LAN, VPC or Docker network could fake its IP and skip the rate limit and the faucet
+  cooldown. A proxy elsewhere is named explicitly: `RJ_TRUST_PROXY_FROM=172.17.0.1,10.0.0.0/24`.
+  The start message lists the trusted proxies.
 
 ## Switch and rollback
 

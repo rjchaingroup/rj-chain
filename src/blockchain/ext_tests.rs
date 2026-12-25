@@ -1812,6 +1812,27 @@ fn state_proof_for_an_account() {
     }
     // an address that never received anything has no entry
     assert!(prove(&s.chain, &account_key(&[42; 32])).is_none());
+    // M2: the cached tree of the RPC gives the very same proofs, and is rebuilt after a block
+    let mut cache = crate::rpc::cache::RpcCache::default();
+    let t = cache.tree(&s.chain);
+    for (k, _) in &e {
+        assert_eq!(crate::blockchain::state::prove_in(&t.entries, &t.levels, k), prove(&s.chain, k));
+    }
+    assert!(crate::blockchain::state::prove_in(&t.entries, &t.levels, &account_key(&[42; 32])).is_none());
+    let before = cache.tree(&s.chain).tip;
+    s.block(vec![pay(&s, &u, 0)]).unwrap();
+    let t = cache.tree(&s.chain);
+    assert_ne!(t.tip, before);
+    let p = crate::blockchain::state::prove_in(&t.entries, &t.levels, &account_key(&addr(&u))).unwrap();
+    assert!(verify(&root(&s.chain), &p));
+    assert_eq!(account_value(p.value.as_ref().unwrap()), Some((s.chain.get_balance(&addr(&u)), 2)));
+    // getTopAccounts / supply snapshot: same as computing it directly
+    let snap = cache.snapshot(&s.chain);
+    assert_eq!(snap.total_supply, s.chain.total_supply());
+    let mut v: Vec<(Address, u64)> = s.chain.balances.iter().filter(|(_, b)| **b > 0).map(|(a, b)| (*a, *b)).collect();
+    v.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    v.truncate(crate::rpc::cache::TOP_MAX);
+    assert_eq!(snap.top, v);
     // empty accounts do not change the root ("missing" = "zero")
     let r1 = root(&s.chain);
     s.chain.balances.insert([43; 32], 0);

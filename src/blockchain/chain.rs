@@ -1023,6 +1023,65 @@ mod tests {
         assert!(s.chain.apply_block(b, true).is_err());
     }
 
+    /// M2: the RPC index answers exactly like the full backward scan it replaced, also after the
+    /// chain got shorter or its tip was replaced (fork switch)
+    #[test]
+    fn rpc_index_matches_full_scan() {
+        use crate::rpc::cache::ChainIndex;
+        fn scan_txs(bl: &[Block], a: &Address) -> Vec<Hash> {
+            bl.iter().rev().flat_map(|b| b.transactions.iter().rev()).filter(|t| t.from == *a || t.to == *a).map(|t| t.hash()).collect()
+        }
+        fn scan_recs(bl: &[Block], k: Option<&str>) -> Vec<Hash> {
+            bl.iter().rev().flat_map(|b| b.records.iter().rev()).filter(|r| k.map_or(true, |k| r.kind == k)).map(|r| r.hash()).collect()
+        }
+        fn check(ix: &mut ChainIndex, bl: &[Block], addrs: &[Address]) {
+            ix.sync(bl);
+            for a in addrs {
+                let got: Vec<Hash> = ix.address_txs(a).map(|(b, t)| bl[b as usize].transactions[t as usize].hash()).collect();
+                assert_eq!(got, scan_txs(bl, a));
+            }
+            for k in [None, Some("signal"), Some("note"), Some("missing")] {
+                let got: Vec<Hash> = ix.records(k).map(|(b, r)| bl[b as usize].records[r as usize].hash()).collect();
+                assert_eq!(got, scan_recs(bl, k), "records {:?}", k);
+            }
+        }
+        let mut s = setup();
+        let alice = public_key_to_address(&s.alice.public_key);
+        let (bob, carol) = ([7u8; 32], [8u8; 32]);
+        let addrs = [alice, bob, carol, [10u8; 32], [9u8; 32]];
+        let mut ix = ChainIndex::default();
+        check(&mut ix, &s.chain.blocks, &addrs);
+        for i in 0..6u64 {
+            let to = if i % 2 == 0 { bob } else { carol };
+            let mut r = Record::new(if i % 3 == 0 { "note" } else { "signal" }, &format!("{{\"n\":{}}}", i));
+            r.sign(&s.auth).unwrap();
+            let txs = vec![tx(&s.alice, to, 10, 1, 2 * i), tx(&s.alice, if i % 2 == 0 { carol } else { [10u8; 32] }, 1, 1, 2 * i + 1)];
+            produce(&mut s, txs, vec![r]).unwrap();
+            check(&mut ix, &s.chain.blocks, &addrs);
+        }
+        assert_eq!(ix.rebuilds, 1, "new blocks are appended, not rebuilt");
+        // chain got shorter, then its tip was replaced by another block of the same height
+        let bl = s.chain.blocks.clone();
+        check(&mut ix, &bl[..bl.len() - 2], &addrs);
+        assert_eq!(ix.rebuilds, 2);
+        // a chain that continues the indexed (shorter) one is only appended to
+        check(&mut ix, &bl, &addrs);
+        assert_eq!(ix.rebuilds, 2);
+        let mut alt = bl.clone();
+        let last = alt.last_mut().unwrap();
+        last.transactions.truncate(1);
+        last.records.clear();
+        // a real block commits to its content: other transactions → other roots → other hash
+        last.transactions_root = crate::blockchain::block::merkle_root(last.transactions.iter().map(|t| t.hash()).collect());
+        last.records_root = crate::blockchain::block::merkle_root(vec![]);
+        last.hash = last.calculate_hash();
+        assert_ne!(last.hash, bl.last().unwrap().hash);
+        check(&mut ix, &alt, &addrs);
+        assert_eq!(ix.rebuilds, 3);
+        check(&mut ix, &alt, &addrs);
+        assert_eq!(ix.rebuilds, 3, "same tip: nothing to do");
+    }
+
     #[test]
     fn test_records_and_permissions() {
         let mut s = setup();

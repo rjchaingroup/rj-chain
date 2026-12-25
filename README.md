@@ -18,13 +18,13 @@ Bitcoin, Ethereum and most chains sign with elliptic curves (ECDSA, Schnorr, Ed2
 
 Also from the RJ Chain team: the **[Bitcoin Quantum Risk Checker](https://rjchain.pw/quantum-checker)** – check whether a Bitcoin address or a whole wallet (xpub, scanned in your browser) has an exposed public key. Source: [`tools/quantum-checker`](tools/quantum-checker).
 
-> ⚠️ **Testnet only.** `rj-testnet-2` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
+> ⚠️ **Testnet only.** `rj-testnet-3` coins have **no value**. The software has not had an external security audit yet. Do not use it for real funds.
 
 ## Features
 - Proof of Authority: validators take turns in fixed slots (5 s on the testnet)
 - ML-DSA-44 signatures for blocks, transactions and wallets
 - Transfers with fees, signed data **records** (timestamped proofs)
-- **Hash time locks (HTLC)**: SHA-256 + time lock, Bitcoin-compatible – the base for atomic swaps (active on new networks; on `rj-testnet-2` after the next coordinated upgrade)
+- **Hash time locks (HTLC)**: SHA-256 + time lock, Bitcoin-compatible – the base for atomic swaps (active on `rj-testnet-3` since block 0)
 - **Tokens**: anyone can create a token (symbol, name, decimals, supply, optionally mintable) and send, mint or burn it – fees are paid in RJC
 - **New in testnet-3** (branch `testnet-3`, not live yet):
   - **Proof of Stake**: bond RJC (`stake`/`unstake`/`withdraw`), stake-weighted slots, finality needs > 2/3 of the stake, validator set changes every era, offline validators become inactive
@@ -61,7 +61,7 @@ On Windows the node starts hidden after every sign-in (scheduled task) at below-
 runs as a background launchd agent; on Linux as a systemd service. Laptops are fine: after sleep the node
 simply catches up.
 This downloads the `rj-chain` and `rj-cli` binaries (static, no dependencies, SHA-256 checked), verifies the
-`rj-testnet-2` genesis hash, and starts an observer node as a background service (systemd user service; as
+`rj-testnet-3` genesis hash, and starts an observer node as a background service (systemd user service; as
 root a system service). No root needed. Run the same command again to update; your data is kept.
 
 The node is light on purpose: about 10 MB of RAM and well under 1 % CPU when synced. The service runs at low
@@ -95,18 +95,18 @@ Open http://127.0.0.1:8545 for the explorer.
 Requirements: Rust 1.85 or newer (`https://rustup.rs`).
 ```bash
 git clone <this repo> rj-chain && cd rj-chain
-scripts/join-testnet.sh ~/.rj-chain/rj-testnet-2 https://rjchain.pw
+scripts/join-testnet.sh ~/.rj-chain/rj-testnet-3 https://rjchain.pw
 ```
 Or step by step:
 ```bash
 cargo build --release --locked
 ./target/release/rj-chain --data ./data join \
-  --genesis networks/rj-testnet-2/genesis.json \
-  --expect-hash "$(cat networks/rj-testnet-2/genesis.hash)"
+  --genesis networks/rj-testnet-3/genesis.json \
+  --expect-hash "$(cat networks/rj-testnet-3/genesis.hash)"
 ./target/release/rj-chain --data ./data run --peer https://rjchain.pw
 ```
 
-Public seed nodes are listed in [`networks/rj-testnet-2/peers.txt`](networks/rj-testnet-2/peers.txt).
+Public seed nodes are listed in [`networks/rj-testnet-3/peers.txt`](networks/rj-testnet-3/peers.txt).
 
 For a permanent server install see [`contrib/rj-chain.service`](contrib/rj-chain.service).
 
@@ -137,12 +137,13 @@ RPC listens on `127.0.0.1` by default. To serve it publicly, put a reverse proxy
 | Variable | Default | Meaning |
 |---|---|---|
 | `RJ_CHAIN_HOSTS` | – | public host names allowed in the `Host` header, e.g. `testnet.example.org` (DNS-rebinding protection). The fixed IP given to `--rpc` (e.g. a private network address) is always allowed |
-| `RJ_TRUST_PROXY` | off | `1` = take the client IP from `CF-Connecting-IP` / `X-Real-IP` / `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
+| `RJ_TRUST_PROXY` | off | `1` / `cloudflare` = client IP from `CF-Connecting-IP`; `xff` = from `X-Real-IP` / last `X-Forwarded-For`. **Only** behind your own proxy, otherwise clients can fake it |
+| `RJ_TRUST_PROXY_FROM` | – | proxies besides `127.0.0.1`/`::1` whose headers are believed, e.g. `172.17.0.1` (Docker bridge) or `10.0.0.0/24` (IPs or CIDRs, comma-separated) |
 | `RJ_RPC_RATE` | `20` | requests per second per IP (`0` = off) |
 | `RJ_RPC_BURST` | `100` | short burst per IP |
 | `RJ_FAUCET_IP_COOLDOWN` | `3600` | seconds between faucet payouts per IP and per address (max. 10 per minute) |
 
-Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In Docker all clients arrive from the bridge address – use a proxy and `RJ_TRUST_PROXY=1` there.
+Local calls from `127.0.0.1` are not limited unless `RJ_TRUST_PROXY` is set. In Docker all clients arrive from the bridge address – use a proxy, `RJ_TRUST_PROXY=1` and `RJ_TRUST_PROXY_FROM=<the proxy's address as the container sees it>` there.
 
 ### Security notes
 - Always check the genesis hash (`--expect-hash`) – a different genesis means a different network.

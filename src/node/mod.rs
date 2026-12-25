@@ -65,6 +65,8 @@ pub struct Node {
     /// new node against long-range attacks (old validator keys signing an alternative history):
     /// a chain whose block at this height has another hash is never accepted. File checkpoint.txt.
     pub checkpoint: Option<(u64, Hash)>,
+    /// indexes and per-block caches of the read calls (getAddressTxs, getRecords, getStateProof …)
+    pub rpc_cache: std::sync::Mutex<crate::rpc::cache::RpcCache>,
 }
 
 /// "HEIGHT:HASH" → (height, hash)
@@ -117,13 +119,13 @@ impl Node {
         if !matches_checkpoint(checkpoint, &chain) {
             return Err(RJError::ConsensusError("The stored chain contradicts the trusted checkpoint (checkpoint.txt) – delete the blocks and sync again".into()));
         }
-        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot, checkpoint }, truncated))
+        Ok((Node { chain, store: Some(store), key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot, checkpoint, rpc_cache: Default::default() }, truncated))
     }
 
     /// Node nur im Speicher (für Tests)
     pub fn in_memory(chain: Blockchain, key: KeyPair) -> Self {
         let finality = Finality::load(&chain, None).expect("in-memory finality");
-        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot: -1, checkpoint: None }
+        Node { chain, store: None, key, mempool_txs: vec![], mempool_hashes: vec![], mempool_set: Default::default(), pending_nonces: Default::default(), pending_cost: Default::default(), mempool_records: vec![], faucet: None, outbox: vec![], peers: vec![], peer_share: vec![], announced: vec![], finality, signed_slot: -1, checkpoint: None, rpc_cache: Default::default() }
     }
 
     pub fn public_key(&self) -> &[u8] {
