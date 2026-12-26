@@ -161,3 +161,8 @@ See [SECURITY.md](SECURITY.md).
 ## License
 [MIT](LICENSE). `web/vendor/pq.min.js` is from noble-post-quantum (MIT, see `web/vendor/LICENSE-noble-post-quantum`).
 
+
+
+## Examples
+
+- [Read-only JSON-RPC client](examples/rpc_client.rs): calls `getChainInfo` and `getLatestBlock`, plus `getBalance` when you pass an address. Run it against a local node with `cargo run --example rpc_client -- <address>`. Set `RPC_URL` to use a different endpoint.
